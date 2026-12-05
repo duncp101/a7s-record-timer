@@ -8,6 +8,8 @@ import android.graphics.Color;
 import android.hardware.Camera;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
@@ -74,19 +76,24 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ---- camera -----------------------------------------------------------
     private CameraEx camera;
     private MediaRecorder recorder;
-    private boolean recorderReady;
+    private volatile boolean recorderReady;
     private SurfaceHolder surfaceHolder;
 
     // ---- runtime ----------------------------------------------------------
-    private final Handler handler = new Handler();
-    private int state = IDLE;
-    private long stopAt;          // SystemClock.elapsedRealtime() ms
-    private long clipStartedAt;
+    // All camera/recorder work and clip timing run on a background thread
+    // ("handler"), so a frozen screen can never stop a clip from ending.
+    // The screen is only touched from the main thread ("ui").
+    private HandlerThread worker;
+    private Handler handler;
+    private final Handler ui = new Handler();
+    private volatile int state = IDLE;
+    private volatile long stopAt;          // SystemClock.elapsedRealtime() ms
+    private volatile long clipStartedAt;
     private boolean menuVisible = true;
     private boolean learning;
     private boolean recordWhenReady;
     private int row;
-    private String message = "";
+    private volatile String message = "";
 
     private TextView statusView, menuView;
 
@@ -99,9 +106,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         super.onCreate(savedInstanceState);
         installCrashLogger();
         Logger.init(this);
+        worker = new HandlerThread("recorder");
+        worker.start();
+        handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 0.4 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 0.5 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -139,7 +149,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onResume() {
         super.onResume();
         Logger.log("onResume");
-        setColorDepth(true);
+        setColorDepth(false); // RGBA4444, as Sony's apps use while shooting
         try { notifyAppInfo(); } catch (Throwable t) { Logger.error("notifyAppInfo", t); }
 
         // If we were open when the camera went to sleep, this resume is the
@@ -179,6 +189,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         refresh();
         handler.removeCallbacks(heartbeat);
         handler.postDelayed(heartbeat, 3000);
+        ui.removeCallbacks(uiHeartbeat);
+        ui.postDelayed(uiHeartbeat, 4500);
     }
 
     private void installCrashLogger() {
@@ -200,15 +212,21 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onPause() {
         super.onPause();
         Logger.log("onPause");
+        ui.removeCallbacksAndMessages(null);
         handler.removeCallbacksAndMessages(null);
-        if ((state == RECORDING || state == STARTING) && recorder != null) {
-            try { recorder.stop(); } catch (Throwable t) { Logger.error("stop on pause", t); }
-            // Let the camera finish writing the clip before the recorder goes.
-            try { Thread.sleep(1500); } catch (InterruptedException ignored) { }
-        }
-        state = IDLE;
+        // Stop and release the recorder on its own thread, and wait for it.
+        runOnWorkerAndWait(new Runnable() {
+            public void run() {
+                if (state == RECORDING && recorder != null) {
+                    try { recorder.stop(); } catch (Throwable t) { Logger.error("stop on pause", t); }
+                    // Let the camera finish writing the clip before the recorder goes.
+                    try { Thread.sleep(1500); } catch (InterruptedException ignored) { }
+                }
+                state = IDLE;
+                releaseRecorder();
+            }
+        }, 5000);
         surfaceHolder.removeCallback(this);
-        releaseRecorder();
         if (camera != null) {
             try { camera.getNormalCamera().stopPreview(); } catch (Throwable ignored) { }
             try { camera.release(); } catch (Throwable t) { Logger.error("camera release", t); }
@@ -219,6 +237,32 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("onPause done, recorder released");
         // Recorder and camera are released, so the card is free again.
         Logger.copyToCard("session closed normally");
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (worker != null) worker.quit();
+    }
+
+    /** Run r on the recorder thread and wait (up to timeoutMs) for it to finish. */
+    private void runOnWorkerAndWait(final Runnable r, long timeoutMs) {
+        final Object lock = new Object();
+        final boolean[] done = { false };
+        handler.post(new Runnable() {
+            public void run() {
+                try { r.run(); } catch (Throwable t) { Logger.error("worker task", t); }
+                synchronized (lock) { done[0] = true; lock.notifyAll(); }
+            }
+        });
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        synchronized (lock) {
+            while (!done[0]) {
+                long left = end - SystemClock.elapsedRealtime();
+                if (left <= 0) { Logger.log("worker task timed out"); break; }
+                try { lock.wait(left); } catch (InterruptedException e) { break; }
+            }
+        }
     }
 
     private void exitApp() {
@@ -255,6 +299,13 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             }, 800);
         }
     }
+
+    private final Runnable uiHeartbeat = new Runnable() {
+        public void run() {
+            Logger.log("ui alive");
+            ui.postDelayed(this, 6000);
+        }
+    };
 
     private final Runnable heartbeat = new Runnable() {
         public void run() {
@@ -499,7 +550,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
 
         if (contains(triggers, sc)) {
-            onTrigger();
+            handler.post(new Runnable() { public void run() { onTrigger(); } });
             return true;
         }
 
@@ -510,7 +561,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 break;
             case ScalarInput.ISV_KEY_DELETE:
             case ScalarInput.ISV_KEY_SK2:
-                if (state == RECORDING || state == STARTING) stopClip();
+                // onPause (which follows finish) stops any running clip.
                 exitApp();
                 return true;
             case ScalarInput.ISV_KEY_UP:
@@ -583,7 +634,21 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // Display
     // ======================================================================
 
+    private final Runnable refreshNow = new Runnable() {
+        public void run() { drawScreen(); }
+    };
+
+    /** Safe from any thread: redraws on the main thread. */
     private void refresh() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            drawScreen();
+        } else {
+            ui.removeCallbacks(refreshNow);
+            ui.post(refreshNow);
+        }
+    }
+
+    private void drawScreen() {
         StringBuilder s = new StringBuilder();
         switch (state) {
             case IDLE:
