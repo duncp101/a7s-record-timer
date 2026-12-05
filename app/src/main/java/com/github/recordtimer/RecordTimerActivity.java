@@ -111,7 +111,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 0.5 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 0.6 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -511,6 +511,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler.removeCallbacks(ticker);
         state = IDLE;
         if (cameraStoppedItself) message = "Camera stopped the clip (limit, card or heat)";
+        if (allowSleep) {
+            // An armed recorder keeps the camera busy; let it go so it can sleep.
+            Logger.log("releasing recorder so the camera can sleep");
+            releaseRecorder();
+        }
         applyAutoPowerOff();
         refresh();
     }
@@ -619,6 +624,15 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 break;
             case ROW_SLEEP:
                 allowSleep = !allowSleep;
+                if (allowSleep) {
+                    handler.post(new Runnable() { public void run() {
+                        if (state == IDLE && recorderReady) {
+                            Logger.log("sleep allowed: releasing idle recorder");
+                            releaseRecorder();
+                            refresh();
+                        }
+                    } });
+                }
                 applyAutoPowerOff();
                 break;
             case ROW_WAKE:
@@ -652,8 +666,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         StringBuilder s = new StringBuilder();
         switch (state) {
             case IDLE:
-                s.append(recorderReady ? "READY  " : "NOT READY  ")
-                 .append("clip ").append(fmt(LENGTHS[lengthIndex]));
+                s.append(camera != null ? "READY  " : "NO CAMERA  ")
+                 .append("clip ").append(fmt(LENGTHS[lengthIndex]))
+                 .append(allowSleep ? "   sleep: ON" : "   sleep: OFF");
                 break;
             case STARTING:
                 s.append("STARTING...");
@@ -732,6 +747,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         recordOnWake = prefs.getBoolean("recordOnWake", true);
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
+        logSettings("loaded");
+    }
+
+    private void logSettings(String why) {
+        StringBuilder k = new StringBuilder();
+        for (int i = 0; i < triggers.length; i++) k.append(i > 0 ? "," : "").append(triggers[i]);
+        Logger.log("settings " + why + ": length=" + LENGTHS[lengthIndex] + "s retrigger=" + RETRIGGER[retrigger]
+                + " allowSleep=" + allowSleep + " recordOnWake=" + recordOnWake + " triggers=" + k);
     }
 
     private void saveSettings() {
@@ -747,6 +770,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
              .putBoolean("recordOnWake", recordOnWake)
              .putString("triggers", k.toString())
              .commit();
+        logSettings("changed");
     }
 
     private void addTrigger(int sc) {
@@ -781,6 +805,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void setAutoPowerOffMode(boolean enable) {
+        Logger.log("auto power off -> " + (enable ? "APO/NORMAL (sleep allowed)" : "APO/NO (stay awake)"));
         Intent intent = new Intent("com.android.server.DAConnectionManagerService.apo");
         intent.putExtra("apo_info", enable ? "APO/NORMAL" : "APO/NO");
         sendBroadcast(intent);
@@ -794,7 +819,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         intent.putExtra("pullingback_key", new String[] { "KEY_USB_CONNECT" });
         // Come back into this app after auto power-off / power cycle.
         intent.putExtra("resume_key", new String[] {
-                "KEY_POWER_SLIDE_PON", "KEY_RELEASE_APO", "KEY_PLAY_APO",
+                "KEY_POWER_SLIDE_PON", "KEY_RELEASE_APO", "KEY_PLAY_APO", "KEY_MOVREC_APO",
                 "KEY_MEDIA_INOUT_APO", "KEY_LENS_APO", "KEY_ACCESSORY_APO",
                 "KEY_DEDICATED_APO", "KEY_POWER_APO", "KEY_PLAY_PON" });
         sendBroadcast(intent);
