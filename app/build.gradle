@@ -12,7 +12,20 @@ android {
         versionName "0.2"
         archivesBaseName = "RecordTimer-${versionName}"
     }
+    // Fixed signing key kept in the repo, so every build has the same
+    // signature and new versions install over old ones on the camera.
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
         }
