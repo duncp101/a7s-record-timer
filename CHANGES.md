@@ -1,5 +1,22 @@
 # Changes
 
+## Wildeye 0.3
+
+New in **Advanced**, each with an info line that appears when the setting is highlighted:
+- **Time Window 1 and 2:** filming windows for the day, e.g. 06:00-19:00. Triggers outside every switched-on window are ignored and the camera stays asleep. Windows may cross midnight (21:00-05:00). If both are off, triggers work all day.
+- **Time and Date Trigger:** set a date and time, weeks or months ahead. At that moment the camera wakes from Wildeye's sleep and records for the Clip Length. Until then, normal triggers are ignored; afterwards they work as usual (with Start Camera Trap ON it goes back to sleep after 30 s). It uses Android's alarm, which can wake a dozing processor. It only works while Wildeye is open (asleep or awake). **Long waits need external power.**
+- **Delay Between Shots:** Off, 1, 5, 10, 15, 30 min, 1, 2, 3, 4, 6, 8, 10 h. After a clip, triggers are ignored (the camera stays asleep) until the delay has passed. The date trigger ignores this delay.
+
+Editing a time: highlight the row and press ●. ◀▶ moves between fields, ▲▼ changes the value, ● saves, MENU cancels. ◀▶ on a Time Window row switches it on or off directly. Minutes step by 15 in windows and by 5 in the date trigger.
+
+Also:
+- **Clock** in the bottom bar (HH:mm). The current date and time are shown in the editors and logged when the app opens. **The camera's clock must be set correctly.**
+- The top-left corner shows why a trigger would be ignored (waiting for date, resting, outside window).
+- **Deep-sleep measurement:** each sleep report now includes `PROCESSOR during sleep: deep sleep X of Y (Z%)`. This compares a clock that always runs with one that pauses when the processor deep-sleeps, so it shows how much of the sleep the processor actually spent switched down.
+- A trigger ignored while asleep writes one log line and doesn't wake the camera.
+
+Ideas for later: if the processor rarely deep-sleeps, try lowering the processor speed through the Tweak app's developer shell (higher risk; only if the measurements show it's needed).
+
 ## Wildeye 0.2
 
 - **Battery:** the app now listens for the camera's battery updates, the way Sony's own apps do, and no longer asks for a possibly stale reading. Each real change is logged as `BATTERY update from camera`. While asleep the values are only kept in memory (nothing is written); the sleep report on wake uses them. The log also says how many updates the camera has sent. If that number never rises, the A7S isn't reporting real battery levels to apps.

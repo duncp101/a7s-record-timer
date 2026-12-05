@@ -2,7 +2,13 @@ package com.github.recordtimer;
 
 import android.app.Activity;
 import android.content.Context;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.os.PowerManager;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
@@ -69,7 +75,27 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // Main menu
     private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2, ROW_ADVANCED = 3, ROWS = 4;
     // Advanced menu
-    private static final int A_WAKE = 0, A_LEARN = 1, A_RESET = 2, A_BACK = 3, A_ROWS = 4;
+    private static final int A_WIN1 = 0, A_WIN2 = 1, A_DATE = 2, A_DELAY = 3,
+            A_WAKE = 4, A_LEARN = 5, A_RESET = 6, A_BACK = 7, A_ROWS = 8;
+
+    // Delay Between Shots, seconds (0 = off)
+    private static final int[] DELAYS = { 0, 60, 300, 600, 900, 1800, 3600, 7200, 10800,
+            14400, 21600, 28800, 36000 };
+
+    // Editors for the time settings
+    private static final int ED_NONE = 0, ED_WIN1 = 1, ED_WIN2 = 2, ED_DATE = 3;
+    private static final String DATE_TRIGGER_ACTION = "com.github.recordtimer.DATE_TRIGGER";
+
+    private static final String[] INFO = {
+        "Time Window: choose the times when a half-shutter / remote input can wake the camera and record. Outside the windows, triggers are ignored. Two windows per day.",
+        "Time Window 2: a second filming window in the same day (e.g. dawn and dusk).",
+        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits.",
+        "How long to wait after a clip before a half-shutter trigger can wake the camera and record again (1 min - 10 hours). Lets you capture a variety of activity across the day instead of using up all your battery and card space at once.",
+        "If the camera itself powers down and is then woken: record a clip straight away, or just wait.",
+        "Press ●, then press the remote / button you want to use as a trigger.",
+        "Back to the default triggers: MOVIE, remote REC, remote START/STOP, shutter full press.",
+        ""
+    };
 
     // Keys the menu uses, so they can never be learned as triggers.
     private static final int[] NAV_KEYS = {
@@ -127,6 +153,21 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // Latest battery values pushed by the camera (as Sony's own apps receive them)
     private volatile int battPct = -1, battMv = -1, battTemp = Integer.MIN_VALUE, battPlugged = 0;
     private volatile int battUpdates = 0;
+
+    // Time windows (minutes after midnight), date trigger, delay between shots
+    private final boolean[] winOn = new boolean[2];
+    private final int[] winStart = new int[2], winEnd = new int[2];
+    private volatile boolean dateOn;
+    private volatile long dateTime;          // System.currentTimeMillis() target
+    private int delayIndex;
+    private volatile long cooldownUntil;     // SystemClock.elapsedRealtime()
+    private int editing = ED_NONE, editField;
+    private boolean edOn;
+    private int edStart, edEnd;
+    private Calendar edCal;
+    private boolean dateReceiverRegistered;
+    private PendingIntent dateAlarm;
+    private long sleepStartUptime;
     private boolean battRegistered;
 
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
@@ -164,7 +205,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Wildeye 0.2 start, " + android.os.Build.MODEL);
+        Logger.log("==== Wildeye 0.3 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -190,7 +231,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // Bottom: menu, then the camera's own settings bar
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
-        menuView = makeText(16, Gravity.LEFT);
+        menuView = makeText(15, Gravity.LEFT);
         bottom.addView(menuView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         infoView = makeText(17, Gravity.CENTER);
@@ -238,7 +279,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // which clears the flag).
         boolean wokeUp = prefs.getBoolean("open", false);
         prefs.edit().putBoolean("open", true).commit();
-        recordWhenReady = wokeUp && allowSleep && recordOnWake;
+        recordWhenReady = wokeUp && allowSleep && recordOnWake && triggerBlockedReason() == null;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
 
         standby = false;
@@ -261,7 +302,13 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         } catch (Throwable t) {
             Logger.error("battery receiver", t);
         }
+        try {
+            registerReceiver(dateReceiver, new IntentFilter(DATE_TRIGGER_ACTION));
+            dateReceiverRegistered = true;
+        } catch (Throwable t) { Logger.error("date receiver", t); }
+        scheduleDateAlarm();
         logBattery("app opened");
+        Logger.log("clock now " + fmtDate(System.currentTimeMillis()));
         startTimers();
     }
 
@@ -321,6 +368,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("battery updates received from camera so far: " + battUpdates
                 + " (if this never rises, the camera is not reporting real battery levels)");
         long ms = SystemClock.elapsedRealtime() - sleepStartedAt;
+        long awakeMs = SystemClock.uptimeMillis() - sleepStartUptime;
+        if (ms > 0) {
+            long deepMs = Math.max(0, ms - awakeMs);
+            Logger.log(String.format("PROCESSOR during sleep: deep sleep %s of %s (%.0f%%), awake %s",
+                    fmt(deepMs / 1000), fmt(ms / 1000), deepMs * 100.0 / ms, fmt(awakeMs / 1000)));
+        }
         sleepStartedAt = 0;
         int[] now = readBattery();
         double hours = ms / 3600000.0;
@@ -402,6 +455,93 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 message = "Could not open camera: " + Logger.brief(t);
             }
         }
+    }
+
+    // ======================================================================
+    // Time windows, date trigger, delay between shots
+    // ======================================================================
+
+    /** null if a trigger may record now, otherwise the reason it is ignored. */
+    private String triggerBlockedReason() {
+        if (dateOn && dateTime > System.currentTimeMillis()) {
+            return "waiting for date trigger (" + fmtDate(dateTime) + ")";
+        }
+        long rest = cooldownUntil - SystemClock.elapsedRealtime();
+        if (rest > 0) return "resting, next shot in " + fmtDelay((int) (rest / 1000) + 1);
+        if (winOn[0] || winOn[1]) {
+            Calendar c = Calendar.getInstance();
+            int now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE);
+            boolean inside = false;
+            for (int i = 0; i < 2; i++) if (winOn[i] && inWindow(now, winStart[i], winEnd[i])) inside = true;
+            if (!inside) return "outside time window (" + hhmm(now) + ")";
+        }
+        return null;
+    }
+
+    private static boolean inWindow(int now, int start, int end) {
+        if (start == end) return true;                          // whole day
+        if (start < end) return now >= start && now < end;
+        return now >= start || now < end;                       // crosses midnight
+    }
+
+    private static String hhmm(int minutes) {
+        return String.format("%02d:%02d", (minutes / 60) % 24, minutes % 60);
+    }
+
+    private static String fmtDate(long t) {
+        return t <= 0 ? "-" : new SimpleDateFormat("d MMM yyyy HH:mm").format(new Date(t));
+    }
+
+    private static String fmtDelay(int secs) {
+        if (secs <= 0) return "Off";
+        if (secs < 3600) return (secs + 59) / 60 + " min";
+        int h = secs / 3600, m = (secs % 3600) / 60;
+        return m == 0 ? h + " h" : h + " h " + m + " min";
+    }
+
+    private final BroadcastReceiver dateReceiver = new BroadcastReceiver() {
+        public void onReceive(Context c, Intent i) {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wildeye-date").acquire(120000);
+            } catch (Throwable t) { Logger.error("wake lock", t); }
+            Logger.log("DATE TRIGGER fired at " + fmtDate(System.currentTimeMillis())
+                    + " (set for " + fmtDate(dateTime) + ")");
+            dateOn = false;
+            saveSettings();
+            if (standby) {
+                exitStandby(true);
+            } else {
+                lastActivity = SystemClock.elapsedRealtime();
+                handler.post(new Runnable() { public void run() { if (state == IDLE) startClip(); } });
+            }
+        }
+    };
+
+    private void scheduleDateAlarm() {
+        try {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (dateAlarm == null) {
+                dateAlarm = PendingIntent.getBroadcast(this, 0, new Intent(DATE_TRIGGER_ACTION), 0);
+            }
+            am.cancel(dateAlarm);
+            if (dateOn && dateTime > System.currentTimeMillis()) {
+                am.set(AlarmManager.RTC_WAKEUP, dateTime, dateAlarm);
+                Logger.log("date trigger alarm set for " + fmtDate(dateTime));
+            } else if (dateOn) {
+                Logger.log("date trigger time has passed (" + fmtDate(dateTime) + "), turned off");
+                dateOn = false;
+                saveSettings();
+            }
+        } catch (Throwable t) {
+            Logger.error("date alarm", t);
+        }
+    }
+
+    private void cancelDateAlarm() {
+        try {
+            if (dateAlarm != null) ((AlarmManager) getSystemService(Context.ALARM_SERVICE)).cancel(dateAlarm);
+        } catch (Throwable ignored) { }
     }
 
     // ======================================================================
@@ -494,7 +634,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 return; // timers stay off while asleep
             }
             if (after > 0 && !standby) refreshCountdown();
-            if (++idleTicks % 30 == 0 && !standby) { updateBatteryText(); refresh(); }
+            if (++idleTicks % 10 == 0 && !standby) { updateBatteryText(); refresh(); }
             ui.postDelayed(this, 1000);
         }
     };
@@ -518,6 +658,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         sleepStartPct = b[0];
         sleepStartMv = b[1];
         sleepStartedAt = SystemClock.elapsedRealtime();
+        sleepStartUptime = SystemClock.uptimeMillis();
         stopTimers();
         Logger.log("standby: camera off, screen dark, all timers stopped");
     }
@@ -600,6 +741,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("onPause");
         if (standby) sleepReport();
         logBattery("app closing");
+        cancelDateAlarm();
+        if (dateReceiverRegistered) {
+            try { unregisterReceiver(dateReceiver); } catch (Throwable ignored) { }
+            dateReceiverRegistered = false;
+        }
         if (battRegistered) {
             try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) { }
             battRegistered = false;
@@ -915,6 +1061,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void onRecStopped() {
         Logger.log("onRecStopped state=" + state);
+        if (DELAYS[delayIndex] > 0 && state != IDLE) {
+            cooldownUntil = SystemClock.elapsedRealtime() + DELAYS[delayIndex] * 1000L;
+            Logger.log("delay between shots: next trigger allowed in " + fmtDelay(DELAYS[delayIndex]));
+        }
         lastActivity = SystemClock.elapsedRealtime();
         boolean cameraStoppedItself = (state == RECORDING);
         handler.removeCallbacks(ticker);
@@ -956,8 +1106,22 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 exitApp();
                 return true;
             }
+            if (contains(triggers, sc)) {
+                String why = triggerBlockedReason();
+                if (why != null) {
+                    // Stay asleep: one log line, no wake-up.
+                    Logger.log("trigger " + sc + " ignored while asleep: " + why);
+                    return true;
+                }
+            }
             Logger.log("standby: woken by key " + sc);
             exitStandby(contains(triggers, sc));
+            return true;
+        }
+
+        if (editing != ED_NONE) {
+            handleEditorKey(sc);
+            refresh();
             return true;
         }
 
@@ -975,6 +1139,13 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
 
         if (contains(triggers, sc)) {
+            String why = state == IDLE ? triggerBlockedReason() : null;
+            if (why != null) {
+                message = "Trigger ignored: " + why;
+                Logger.log("trigger " + sc + " ignored: " + why);
+                refresh();
+                return true;
+            }
             handler.post(new Runnable() { public void run() { onTrigger(); } });
             return true;
         }
@@ -1002,7 +1173,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 break;
             case ScalarInput.ISV_KEY_LEFT:
                 if (!menuVisible) break;
-                if (advanced && advRow != A_WAKE) advanced = false;
+                if (advanced && (advRow == A_LEARN || advRow == A_RESET || advRow == A_BACK)) advanced = false;
                 else changeSetting(-1);
                 break;
             case ScalarInput.ISV_KEY_RIGHT:
@@ -1024,6 +1195,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                     message = "Trigger buttons reset";
                 } else if (advRow == A_BACK) {
                     advanced = false;
+                } else if (advRow == A_WIN1 || advRow == A_WIN2 || advRow == A_DATE) {
+                    openEditor(advRow == A_WIN1 ? ED_WIN1 : advRow == A_WIN2 ? ED_WIN2 : ED_DATE);
                 } else {
                     changeSetting(+1);
                 }
@@ -1047,6 +1220,17 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void changeSetting(int dir) {
         if (advanced) {
             if (advRow == A_WAKE) { recordOnWake = !recordOnWake; saveSettings(); }
+            else if (advRow == A_DELAY) {
+                delayIndex = clamp(delayIndex + dir, 0, DELAYS.length - 1);
+                if (DELAYS[delayIndex] == 0) cooldownUntil = 0;
+                saveSettings();
+            } else if (advRow == A_WIN1 || advRow == A_WIN2) {
+                int w = advRow == A_WIN1 ? 0 : 1;
+                winOn[w] = !winOn[w];
+                saveSettings();
+            } else if (advRow == A_DATE) {
+                openEditor(ED_DATE);
+            }
             return;
         }
         if (state != IDLE && row != ROW_RETRIGGER) {
@@ -1082,6 +1266,119 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         saveSettings();
         refreshCountdown();
+    }
+
+    // ======================================================================
+    // Time editors: ◀▶ move between fields, ▲▼ change, ● save, MENU cancel
+    // ======================================================================
+
+    private void openEditor(int which) {
+        editing = which;
+        editField = 0;
+        if (which == ED_DATE) {
+            edOn = true;
+            edCal = Calendar.getInstance();
+            if (dateTime > System.currentTimeMillis()) {
+                edCal.setTimeInMillis(dateTime);
+            } else {
+                edCal.add(Calendar.DAY_OF_MONTH, 1);
+                edCal.set(Calendar.SECOND, 0);
+                edCal.set(Calendar.MILLISECOND, 0);
+                edCal.set(Calendar.MINUTE, (edCal.get(Calendar.MINUTE) / 5) * 5);
+            }
+        } else {
+            int w = which == ED_WIN1 ? 0 : 1;
+            edOn = true;
+            edStart = winStart[w];
+            edEnd = winEnd[w];
+        }
+    }
+
+    private void handleEditorKey(int sc) {
+        int fields = editing == ED_DATE ? 6 : 5;
+        switch (sc) {
+            case ScalarInput.ISV_KEY_LEFT:  editField = (editField + fields - 1) % fields; break;
+            case ScalarInput.ISV_KEY_RIGHT: editField = (editField + 1) % fields; break;
+            case ScalarInput.ISV_KEY_UP:    editValue(+1); break;
+            case ScalarInput.ISV_KEY_DOWN:  editValue(-1); break;
+            case ScalarInput.ISV_KEY_ENTER: saveEditor(); break;
+            case ScalarInput.ISV_KEY_MENU:
+            case ScalarInput.ISV_KEY_SK1:
+                editing = ED_NONE;
+                message = "Not saved";
+                break;
+            default: break;
+        }
+    }
+
+    private void editValue(int d) {
+        if (editField == 0) { edOn = !edOn; return; }
+        if (editing == ED_DATE) {
+            switch (editField) {
+                case 1: edCal.add(Calendar.DAY_OF_MONTH, d); break;
+                case 2: edCal.add(Calendar.MONTH, d); break;
+                case 3: edCal.add(Calendar.YEAR, d); break;
+                case 4: edCal.add(Calendar.HOUR_OF_DAY, d); break;
+                case 5: edCal.add(Calendar.MINUTE, 5 * d); break;
+            }
+        } else {
+            switch (editField) {
+                case 1: edStart = (edStart + 60 * d + 1440) % 1440; break;
+                case 2: edStart = (edStart / 60) * 60 + ((edStart % 60) + 15 * d + 60) % 60; break;
+                case 3: edEnd = (edEnd + 60 * d + 1440) % 1440; break;
+                case 4: edEnd = (edEnd / 60) * 60 + ((edEnd % 60) + 15 * d + 60) % 60; break;
+            }
+        }
+    }
+
+    private void saveEditor() {
+        if (editing == ED_DATE) {
+            long t = edCal.getTimeInMillis();
+            if (edOn && t <= System.currentTimeMillis()) {
+                message = "That time has already passed - check the camera clock";
+                return;
+            }
+            dateOn = edOn;
+            dateTime = t;
+            message = dateOn ? "Date trigger set: " + fmtDate(t) : "Date trigger off";
+            saveSettings();
+            scheduleDateAlarm();
+        } else {
+            int w = editing == ED_WIN1 ? 0 : 1;
+            winOn[w] = edOn;
+            winStart[w] = edStart;
+            winEnd[w] = edEnd;
+            message = "Time Window " + (w + 1) + (edOn ? ": " + hhmm(edStart) + " - " + hhmm(edEnd) : " off");
+            saveSettings();
+        }
+        editing = ED_NONE;
+    }
+
+    private String editorText() {
+        StringBuilder m = new StringBuilder();
+        if (editing == ED_DATE) {
+            m.append("TIME AND DATE TRIGGER\n   ");
+            m.append(f(0, edOn ? "ON" : "OFF")).append("  ")
+             .append(f(1, String.format("%02d", edCal.get(Calendar.DAY_OF_MONTH)))).append(" ")
+             .append(f(2, new SimpleDateFormat("MMM").format(edCal.getTime()))).append(" ")
+             .append(f(3, String.valueOf(edCal.get(Calendar.YEAR)))).append("  ")
+             .append(f(4, String.format("%02d", edCal.get(Calendar.HOUR_OF_DAY)))).append(":")
+             .append(f(5, String.format("%02d", edCal.get(Calendar.MINUTE))));
+        } else {
+            m.append("TIME WINDOW ").append(editing == ED_WIN1 ? 1 : 2).append("\n   ");
+            m.append(f(0, edOn ? "ON" : "OFF")).append("  from ")
+             .append(f(1, String.format("%02d", edStart / 60))).append(":")
+             .append(f(2, String.format("%02d", edStart % 60))).append("  to ")
+             .append(f(3, String.format("%02d", edEnd / 60))).append(":")
+             .append(f(4, String.format("%02d", edEnd % 60)));
+        }
+        m.append("\n   Clock now: ").append(fmtDate(System.currentTimeMillis()));
+        m.append("\n◀▶ field  ▲▼ change  ● save  MENU cancel");
+        return m.toString();
+    }
+
+    private String f(int field, String value) {
+        return field == editField ? "[" + value + "]" : value;
     }
 
     // ======================================================================
@@ -1129,6 +1426,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         appendInfo(info, evText);
         appendInfo(info, "CLIP " + fmt(LENGTHS[lengthIndex]));
         appendInfo(info, batteryText);
+        appendInfo(info, new SimpleDateFormat("HH:mm").format(new Date()));
         infoView.setText(info);
 
         StringBuilder s = new StringBuilder("Wildeye\n");
@@ -1150,6 +1448,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 s.append("SAVING...");
                 break;
         }
+        String blocked = state == IDLE ? triggerBlockedReason() : null;
+        if (blocked != null) s.append("\n").append(blocked);
         if (message.length() > 0) s.append("\n").append(message);
         cornerView.setText(s);
         cornerView.setTextColor(state == RECORDING ? 0xFFFF5050 : Color.WHITE);
@@ -1168,8 +1468,16 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                     allowSleep ? "ON (sleep after 30s)" : "OFF (stay awake)");
             line(m, row == ROW_ADVANCED, "Advanced", "▶");
             m.append("▲▼ choose  ◀▶ change  MENU hide  ␡ exit");
+        } else if (editing != ED_NONE) {
+            m.append(editorText());
         } else {
             m.append("WILDEYE: ADVANCED\n");
+            line(m, advRow == A_WIN1, "Time Window 1",
+                    winOn[0] ? hhmm(winStart[0]) + " - " + hhmm(winEnd[0]) : "OFF");
+            line(m, advRow == A_WIN2, "Time Window 2",
+                    winOn[1] ? hhmm(winStart[1]) + " - " + hhmm(winEnd[1]) : "OFF");
+            line(m, advRow == A_DATE, "Time and Date Trigger", dateOn ? fmtDate(dateTime) : "OFF");
+            line(m, advRow == A_DELAY, "Delay Between Shots", fmtDelay(DELAYS[delayIndex]));
             line(m, advRow == A_WAKE, "If camera powers down",
                     recordOnWake ? "record on wake-up" : "just wait");
             line(m, advRow == A_LEARN, "Add trigger button", learning ? "WAITING..." : "press ●");
@@ -1180,7 +1488,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 if (i > 0) m.append(", ");
                 m.append(keyName(triggers[i]));
             }
-            m.append("\n▲▼ choose  ● select  MENU back  ␡ exit");
+            m.append("\n▲▼ choose  ◀▶ change  ● edit  MENU back  ␡ exit");
+            if (INFO[advRow].length() > 0) m.append("\n(i) ").append(INFO[advRow]);
         }
         menuView.setText(m);
     }
@@ -1235,6 +1544,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         sleepIndex = trap ? 1 : 0;
         allowSleep = trap;
         recordOnWake = prefs.getBoolean("recordOnWake", true);
+        for (int i = 0; i < 2; i++) {
+            winOn[i] = prefs.getBoolean("winOn" + i, false);
+            winStart[i] = prefs.getInt("winStart" + i, i == 0 ? 6 * 60 : 17 * 60);
+            winEnd[i] = prefs.getInt("winEnd" + i, i == 0 ? 19 * 60 : 21 * 60);
+        }
+        dateOn = prefs.getBoolean("dateOn", false);
+        dateTime = prefs.getLong("dateTime", 0);
+        delayIndex = clamp(prefs.getInt("delayIndex", 0), 0, DELAYS.length - 1);
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
         logSettings("loaded");
@@ -1244,7 +1561,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         StringBuilder k = new StringBuilder();
         for (int i = 0; i < triggers.length; i++) k.append(i > 0 ? "," : "").append(triggers[i]);
         Logger.log("settings " + why + ": length=" + LENGTHS[lengthIndex] + "s retrigger=" + RETRIGGER[retrigger]
- + " cameraTrap=" + allowSleep + " recordOnWake=" + recordOnWake + " triggers=" + k);
+ + " cameraTrap=" + allowSleep
+ + " win1=" + (winOn[0] ? hhmm(winStart[0]) + "-" + hhmm(winEnd[0]) : "off")
+ + " win2=" + (winOn[1] ? hhmm(winStart[1]) + "-" + hhmm(winEnd[1]) : "off")
+ + " dateTrigger=" + (dateOn ? fmtDate(dateTime) : "off")
+ + " delay=" + fmtDelay(DELAYS[delayIndex])
+ + " recordOnWake=" + recordOnWake + " triggers=" + k);
     }
 
     private void saveSettings() {
@@ -1259,6 +1581,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
              .putBoolean("allowSleep", allowSleep)
              .putBoolean("trap", allowSleep)
              .putBoolean("recordOnWake", recordOnWake)
+             .putBoolean("winOn0", winOn[0]).putInt("winStart0", winStart[0]).putInt("winEnd0", winEnd[0])
+             .putBoolean("winOn1", winOn[1]).putInt("winStart1", winStart[1]).putInt("winEnd1", winEnd[1])
+             .putBoolean("dateOn", dateOn).putLong("dateTime", dateTime)
+             .putInt("delayIndex", delayIndex)
              .putString("triggers", k.toString())
              .commit();
         logSettings("changed");
