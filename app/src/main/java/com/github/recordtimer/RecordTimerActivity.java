@@ -1,0 +1,656 @@
+package com.github.recordtimer;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.hardware.Camera;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import com.sony.scalar.hardware.CameraEx;
+import com.sony.scalar.media.MediaRecorder;
+import com.sony.scalar.provider.AvindexStore;
+import com.sony.scalar.sysutil.ScalarInput;
+import com.sony.scalar.sysutil.didep.Gpelibrary;
+
+/**
+ * Record Timer: a PlayMemories-style camera app for the Sony A7S (ILCE-7S).
+ *
+ * A wired remote (or any button you teach it) starts a video clip; the app
+ * stops the clip after the length set in its own menu. It can bring itself
+ * back after the camera's auto power-off and start a clip on wake-up.
+ *
+ * Recording uses the same com.sony.scalar.media.MediaRecorder calls as
+ * Sony's own first-party camera apps (VideoSource 1, external media,
+ * setCamera, prepare, start/stop).
+ *
+ * Auto power-off and resume handling adapted from BetterManual's
+ * BaseActivity (MIT licence, (c) 2016 Martin Tofall).
+ */
+public class RecordTimerActivity extends Activity implements SurfaceHolder.Callback {
+    private static final String TAG = "RecordTimer";
+
+    // ---- states -----------------------------------------------------------
+    private static final int IDLE = 0, STARTING = 1, RECORDING = 2, STOPPING = 3;
+
+    // ---- settings ---------------------------------------------------------
+    private static final int[] LENGTHS = {
+            5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1790 };
+    private static final String[] RETRIGGER = { "Stop early", "Extend clip", "Ignore" };
+    private static final int RT_STOP = 0, RT_EXTEND = 1, RT_IGNORE = 2;
+
+    private static final int[] DEFAULT_TRIGGERS = {
+            ScalarInput.ISV_KEY_STASTOP,      // camera MOVIE button
+            ScalarInput.ISV_KEY_LANC_RECSTOP, // wired remote REC/STOP
+            ScalarInput.ISV_KEY_LANC_STASTOP, // wired remote START/STOP
+            ScalarInput.ISV_KEY_S2 };         // full press (camera or cable release)
+
+    private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2,
+            ROW_WAKE = 3, ROW_LEARN = 4, ROW_RESET = 5, ROWS = 6;
+
+    // Keys the menu uses, so they can never be learned as triggers.
+    private static final int[] NAV_KEYS = {
+            ScalarInput.ISV_KEY_UP, ScalarInput.ISV_KEY_DOWN, ScalarInput.ISV_KEY_LEFT,
+            ScalarInput.ISV_KEY_RIGHT, ScalarInput.ISV_KEY_ENTER, ScalarInput.ISV_KEY_MENU,
+            ScalarInput.ISV_KEY_DELETE, ScalarInput.ISV_KEY_SK1, ScalarInput.ISV_KEY_SK2,
+            ScalarInput.ISV_KEY_PLAY };
+
+    private SharedPreferences prefs;
+    private int lengthIndex, retrigger;
+    private boolean allowSleep, recordOnWake;
+    private int[] triggers;
+
+    // ---- camera -----------------------------------------------------------
+    private CameraEx camera;
+    private MediaRecorder recorder;
+    private boolean recorderReady;
+    private SurfaceHolder surfaceHolder;
+
+    // ---- runtime ----------------------------------------------------------
+    private final Handler handler = new Handler();
+    private int state = IDLE;
+    private long stopAt;          // SystemClock.elapsedRealtime() ms
+    private long clipStartedAt;
+    private boolean menuVisible = true;
+    private boolean learning;
+    private boolean recordWhenReady;
+    private int row;
+    private String message = "";
+
+    private TextView statusView, menuView;
+
+    // ======================================================================
+    // Lifecycle
+    // ======================================================================
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
+        loadSettings();
+
+        FrameLayout root = new FrameLayout(this);
+        SurfaceView surface = new SurfaceView(this);
+        root.addView(surface, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
+
+        statusView = makeText(22, Gravity.TOP | Gravity.LEFT);
+        root.addView(statusView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP));
+
+        menuView = makeText(17, Gravity.BOTTOM | Gravity.LEFT);
+        root.addView(menuView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM));
+
+        setContentView(root);
+        surfaceHolder = surface.getHolder();
+        surfaceHolder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
+    }
+
+    private TextView makeText(int size, int gravity) {
+        TextView t = new TextView(this);
+        t.setTextSize(size);
+        t.setTextColor(Color.WHITE);
+        t.setBackgroundColor(0x99000000);
+        t.setGravity(gravity);
+        t.setPadding(12, 6, 12, 6);
+        return t;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        setColorDepth(true);
+        notifyAppInfo();
+
+        // If we were open when the camera went to sleep, this resume is the
+        // camera waking up again (the user exits with the trash button,
+        // which clears the flag).
+        boolean wokeUp = prefs.getBoolean("open", false);
+        prefs.edit().putBoolean("open", true).commit();
+        recordWhenReady = wokeUp && allowSleep && recordOnWake;
+        if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
+
+        try {
+            CameraEx.OpenOptions opts = new CameraEx.OpenOptions();
+            opts.setRecordingMode(1); // 1 = movie
+            camera = CameraEx.open(0, opts);
+        } catch (Exception e) {
+            Log.e(TAG, "camera open failed", e);
+            message = "Could not open camera: " + e;
+        }
+        surfaceHolder.addCallback(this);
+        applyAutoPowerOff();
+        refresh();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(ticker);
+        if (state == RECORDING || state == STARTING) {
+            try { recorder.stop(); } catch (Exception e) { Log.w(TAG, "stop on pause", e); }
+            // Let the camera finish writing the clip before the recorder goes.
+            try { Thread.sleep(1500); } catch (InterruptedException ignored) { }
+        }
+        state = IDLE;
+        surfaceHolder.removeCallback(this);
+        releaseRecorder();
+        if (camera != null) {
+            try { camera.getNormalCamera().stopPreview(); } catch (Exception ignored) { }
+            camera.release();
+            camera = null;
+        }
+        setAutoPowerOffMode(true);
+        setColorDepth(false);
+    }
+
+    private void exitApp() {
+        prefs.edit().putBoolean("open", false).commit();
+        finish();
+    }
+
+    // ======================================================================
+    // Preview and recorder
+    // ======================================================================
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        if (camera == null) return;
+        try {
+            Camera cam = camera.getNormalCamera();
+            cam.setPreviewDisplay(holder);
+            cam.startPreview();
+        } catch (Exception e) {
+            Log.e(TAG, "preview failed", e);
+            message = "Preview error: " + e;
+        }
+        setupRecorder();
+        refresh();
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) { }
+
+    private void setupRecorder() {
+        releaseRecorder();
+        try {
+            String[] media = AvindexStore.getExternalMediaIds();
+            if (media == null || media.length == 0) {
+                message = "No memory card";
+                return;
+            }
+            recorder = new MediaRecorder();
+            recorder.setVideoSource(1); // camera
+            recorder.setOutputMedia(media[0]);
+            recorder.setCamera(camera);
+            recorder.setOnRecordListener(recordListener);
+            recorder.setOnErrorListener(errorListener);
+            recorder.prepare();
+            recorderReady = true;
+            Log.i(TAG, "recorder ready");
+            if (recordWhenReady) {
+                recordWhenReady = false;
+                // Give the sensor a moment to settle after wake-up.
+                handler.postDelayed(new Runnable() {
+                    public void run() { if (state == IDLE) startClip(); }
+                }, 800);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "recorder setup failed", e);
+            message = "Video not available: " + e;
+            recorderReady = false;
+        }
+    }
+
+    private void releaseRecorder() {
+        recorderReady = false;
+        if (recorder != null) {
+            try { recorder.release(); } catch (Exception ignored) { }
+            recorder = null;
+        }
+    }
+
+    private final MediaRecorder.OnRecordListener recordListener = new MediaRecorder.OnRecordListener() {
+        public void onStarted(final boolean ok, MediaRecorder mr) {
+            handler.post(new Runnable() { public void run() { onRecStarted(ok); } });
+        }
+        public void onStopped(MediaRecorder mr) {
+            handler.post(new Runnable() { public void run() { onRecStopped(); } });
+        }
+    };
+
+    private final MediaRecorder.OnErrorListener errorListener = new MediaRecorder.OnErrorListener() {
+        public void onError(final int what, MediaRecorder mr) {
+            handler.post(new Runnable() { public void run() {
+                Log.e(TAG, "recorder error " + what);
+                message = "Recording error " + what;
+                handler.removeCallbacks(ticker);
+                state = IDLE;
+                setupRecorder();
+                applyAutoPowerOff();
+                refresh();
+            } });
+        }
+    };
+
+    // ======================================================================
+    // Clip control
+    // ======================================================================
+
+    private void onTrigger() {
+        switch (state) {
+            case IDLE:
+                startClip();
+                break;
+            case RECORDING:
+                if (retrigger == RT_STOP) {
+                    stopClip();
+                } else if (retrigger == RT_EXTEND) {
+                    stopAt = SystemClock.elapsedRealtime() + LENGTHS[lengthIndex] * 1000L;
+                    message = "Extended";
+                    refresh();
+                }
+                break;
+            default:
+                break; // starting/stopping: ignore
+        }
+    }
+
+    private void startClip() {
+        if (!recorderReady) {
+            if (camera != null) setupRecorder();
+            if (!recorderReady) { refresh(); return; }
+        }
+        state = STARTING;
+        message = "";
+        setAutoPowerOffMode(false);
+        try {
+            recorder.start();
+        } catch (Exception first) {
+            Log.w(TAG, "start failed, re-preparing", first);
+            setupRecorder();
+            try {
+                recorder.start();
+            } catch (Exception e) {
+                Log.e(TAG, "start failed", e);
+                message = "Could not start: " + e;
+                state = IDLE;
+                applyAutoPowerOff();
+                refresh();
+                return;
+            }
+        }
+        // onStarted normally arrives quickly; don't hang if it never does.
+        handler.postDelayed(new Runnable() {
+            public void run() { if (state == STARTING) onRecStarted(true); }
+        }, 4000);
+        refresh();
+    }
+
+    private void onRecStarted(boolean ok) {
+        if (state != STARTING) return;
+        if (!ok) {
+            message = "Camera refused to record (card full / wrong mode?)";
+            state = IDLE;
+            applyAutoPowerOff();
+            refresh();
+            return;
+        }
+        state = RECORDING;
+        clipStartedAt = SystemClock.elapsedRealtime();
+        stopAt = clipStartedAt + LENGTHS[lengthIndex] * 1000L;
+        handler.removeCallbacks(ticker);
+        handler.post(ticker);
+    }
+
+    private void stopClip() {
+        if (state != RECORDING && state != STARTING) return;
+        state = STOPPING;
+        handler.removeCallbacks(ticker);
+        try {
+            recorder.stop();
+        } catch (Exception e) {
+            Log.w(TAG, "stop failed", e);
+        }
+        handler.postDelayed(new Runnable() {
+            public void run() { if (state == STOPPING) onRecStopped(); }
+        }, 5000);
+        refresh();
+    }
+
+    private void onRecStopped() {
+        boolean cameraStoppedItself = (state == RECORDING);
+        handler.removeCallbacks(ticker);
+        state = IDLE;
+        if (cameraStoppedItself) message = "Camera stopped the clip (limit, card or heat)";
+        applyAutoPowerOff();
+        refresh();
+    }
+
+    private final Runnable ticker = new Runnable() {
+        public void run() {
+            if (state != RECORDING) return;
+            if (SystemClock.elapsedRealtime() >= stopAt) {
+                stopClip();
+                return;
+            }
+            refresh();
+            handler.postDelayed(this, 250);
+        }
+    };
+
+    // ======================================================================
+    // Keys
+    // ======================================================================
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        int sc = event.getScanCode();
+        if (event.getRepeatCount() > 0) return true;
+
+        if (learning) {
+            if (contains(NAV_KEYS, sc) || sc == 0) {
+                learning = false;
+                message = "Learning cancelled";
+            } else {
+                addTrigger(sc);
+                learning = false;
+                message = "Added trigger: " + keyName(sc);
+            }
+            refresh();
+            return true;
+        }
+
+        if (contains(triggers, sc)) {
+            onTrigger();
+            return true;
+        }
+
+        switch (sc) {
+            case ScalarInput.ISV_KEY_MENU:
+            case ScalarInput.ISV_KEY_SK1:
+                menuVisible = !menuVisible;
+                break;
+            case ScalarInput.ISV_KEY_DELETE:
+            case ScalarInput.ISV_KEY_SK2:
+                if (state == RECORDING || state == STARTING) stopClip();
+                exitApp();
+                return true;
+            case ScalarInput.ISV_KEY_UP:
+                if (menuVisible) row = (row + ROWS - 1) % ROWS;
+                break;
+            case ScalarInput.ISV_KEY_DOWN:
+                if (menuVisible) row = (row + 1) % ROWS;
+                break;
+            case ScalarInput.ISV_KEY_LEFT:
+                if (menuVisible) changeSetting(-1);
+                break;
+            case ScalarInput.ISV_KEY_RIGHT:
+                if (menuVisible) changeSetting(+1);
+                break;
+            case ScalarInput.ISV_KEY_ENTER:
+                if (!menuVisible) { menuVisible = true; break; }
+                if (row == ROW_LEARN) {
+                    learning = true;
+                    message = "Press the remote button now (any menu key cancels)";
+                } else if (row == ROW_RESET) {
+                    triggers = DEFAULT_TRIGGERS.clone();
+                    saveSettings();
+                    message = "Trigger buttons reset";
+                } else {
+                    changeSetting(+1);
+                }
+                break;
+            default:
+                // Log unknown keys so remote codes can be found in the log.
+                Log.i(TAG, "key scancode " + sc);
+                return super.onKeyDown(keyCode, event);
+        }
+        refresh();
+        return true;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        int sc = event.getScanCode();
+        if (contains(triggers, sc) || contains(NAV_KEYS, sc)) return true;
+        return super.onKeyUp(keyCode, event);
+    }
+
+    private void changeSetting(int dir) {
+        if (state != IDLE && row != ROW_RETRIGGER) {
+            message = "Stop the clip to change this";
+            return;
+        }
+        switch (row) {
+            case ROW_LENGTH:
+                lengthIndex = clamp(lengthIndex + dir, 0, LENGTHS.length - 1);
+                break;
+            case ROW_RETRIGGER:
+                retrigger = (retrigger + RETRIGGER.length + dir) % RETRIGGER.length;
+                break;
+            case ROW_SLEEP:
+                allowSleep = !allowSleep;
+                applyAutoPowerOff();
+                break;
+            case ROW_WAKE:
+                recordOnWake = !recordOnWake;
+                break;
+            default:
+                return;
+        }
+        saveSettings();
+    }
+
+    // ======================================================================
+    // Display
+    // ======================================================================
+
+    private void refresh() {
+        StringBuilder s = new StringBuilder();
+        switch (state) {
+            case IDLE:
+                s.append(recorderReady ? "READY  " : "NOT READY  ")
+                 .append("clip ").append(fmt(LENGTHS[lengthIndex]));
+                break;
+            case STARTING:
+                s.append("STARTING...");
+                break;
+            case RECORDING: {
+                long now = SystemClock.elapsedRealtime();
+                long left = Math.max(0, (stopAt - now + 999) / 1000);
+                s.append("● REC ").append(fmt((now - clipStartedAt) / 1000))
+                 .append("   stops in ").append(fmt(left));
+                break;
+            }
+            case STOPPING:
+                s.append("SAVING...");
+                break;
+        }
+        if (message.length() > 0) s.append("\n").append(message);
+        statusView.setText(s);
+        statusView.setTextColor(state == RECORDING ? 0xFFFF5050 : Color.WHITE);
+
+        if (!menuVisible) {
+            menuView.setText("MENU: settings");
+            return;
+        }
+        StringBuilder m = new StringBuilder();
+        line(m, ROW_LENGTH, "Clip length", fmt(LENGTHS[lengthIndex]));
+        line(m, ROW_RETRIGGER, "Trigger while recording", RETRIGGER[retrigger]);
+        line(m, ROW_SLEEP, "While waiting", allowSleep ? "Allow camera sleep" : "Stay awake");
+        line(m, ROW_WAKE, "On wake-up", allowSleep ? (recordOnWake ? "Record a clip" : "Just wait") : "(only with sleep)");
+        line(m, ROW_LEARN, "Add trigger button", learning ? "WAITING..." : "press ●");
+        line(m, ROW_RESET, "Reset trigger buttons", "press ●");
+        m.append("Triggers: ");
+        for (int i = 0; i < triggers.length; i++) {
+            if (i > 0) m.append(", ");
+            m.append(keyName(triggers[i]));
+        }
+        m.append("\n▲▼ choose  ◀▶ change  MENU hide  ␡ exit");
+        menuView.setText(m);
+    }
+
+    private void line(StringBuilder m, int r, String label, String value) {
+        m.append(r == row ? "▶ " : "   ").append(label).append(": ").append(value).append("\n");
+    }
+
+    private static String fmt(long seconds) {
+        long m = seconds / 60, s = seconds % 60;
+        if (m == 0) return s + "s";
+        return m + "m" + (s < 10 ? "0" : "") + s + "s";
+    }
+
+    private static String keyName(int sc) {
+        switch (sc) {
+            case ScalarInput.ISV_KEY_STASTOP: return "MOVIE button";
+            case ScalarInput.ISV_KEY_LANC_RECSTOP: return "Remote REC";
+            case ScalarInput.ISV_KEY_LANC_STASTOP: return "Remote START/STOP";
+            case ScalarInput.ISV_KEY_LANC_PHOTOREC: return "Remote PHOTO";
+            case ScalarInput.ISV_KEY_S2: return "Shutter full press";
+            case ScalarInput.ISV_KEY_S1_1: return "Shutter half press";
+            case ScalarInput.ISV_KEY_IR_SHUTTER: return "IR remote shutter";
+            case ScalarInput.ISV_KEY_CUSTOM1: return "C1";
+            case ScalarInput.ISV_KEY_CUSTOM2: return "C2";
+            case ScalarInput.ISV_KEY_CUSTOM3: return "C3";
+            case ScalarInput.ISV_KEY_AEL: return "AEL";
+            case ScalarInput.ISV_KEY_FN: return "Fn";
+            default: return "key " + sc;
+        }
+    }
+
+    // ======================================================================
+    // Settings
+    // ======================================================================
+
+    private void loadSettings() {
+        lengthIndex = clamp(prefs.getInt("length", 6), 0, LENGTHS.length - 1); // 1m
+        retrigger = clamp(prefs.getInt("retrigger", RT_STOP), 0, RETRIGGER.length - 1);
+        allowSleep = prefs.getBoolean("allowSleep", false);
+        recordOnWake = prefs.getBoolean("recordOnWake", true);
+        triggers = parseKeys(prefs.getString("triggers", null));
+        if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
+    }
+
+    private void saveSettings() {
+        StringBuilder k = new StringBuilder();
+        for (int i = 0; i < triggers.length; i++) {
+            if (i > 0) k.append(',');
+            k.append(triggers[i]);
+        }
+        prefs.edit()
+             .putInt("length", lengthIndex)
+             .putInt("retrigger", retrigger)
+             .putBoolean("allowSleep", allowSleep)
+             .putBoolean("recordOnWake", recordOnWake)
+             .putString("triggers", k.toString())
+             .commit();
+    }
+
+    private void addTrigger(int sc) {
+        if (contains(triggers, sc)) return;
+        int[] t = new int[triggers.length + 1];
+        System.arraycopy(triggers, 0, t, 0, triggers.length);
+        t[triggers.length] = sc;
+        triggers = t;
+        saveSettings();
+    }
+
+    private static int[] parseKeys(String s) {
+        if (s == null || s.length() == 0) return new int[0];
+        String[] parts = s.split(",");
+        int[] out = new int[parts.length];
+        int n = 0;
+        for (int i = 0; i < parts.length; i++) {
+            try { out[n++] = Integer.parseInt(parts[i].trim()); } catch (NumberFormatException ignored) { }
+        }
+        int[] r = new int[n];
+        System.arraycopy(out, 0, r, 0, n);
+        return r;
+    }
+
+    // ======================================================================
+    // Camera system hooks (as used by BetterManual / PMCADemo)
+    // ======================================================================
+
+    private void applyAutoPowerOff() {
+        boolean busy = state != IDLE;
+        setAutoPowerOffMode(!busy && allowSleep);
+    }
+
+    private void setAutoPowerOffMode(boolean enable) {
+        Intent intent = new Intent("com.android.server.DAConnectionManagerService.apo");
+        intent.putExtra("apo_info", enable ? "APO/NORMAL" : "APO/NO");
+        sendBroadcast(intent);
+    }
+
+    private void notifyAppInfo() {
+        Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
+        intent.putExtra("package_name", getComponentName().getPackageName());
+        intent.putExtra("class_name", getComponentName().getClassName());
+        // Leave the app when a USB cable is plugged in.
+        intent.putExtra("pullingback_key", new String[] { "KEY_USB_CONNECT" });
+        // Come back into this app after auto power-off / power cycle.
+        intent.putExtra("resume_key", new String[] {
+                "KEY_POWER_SLIDE_PON", "KEY_RELEASE_APO", "KEY_PLAY_APO",
+                "KEY_MEDIA_INOUT_APO", "KEY_LENS_APO", "KEY_ACCESSORY_APO",
+                "KEY_DEDICATED_APO", "KEY_POWER_APO", "KEY_PLAY_PON" });
+        sendBroadcast(intent);
+    }
+
+    private void setColorDepth(boolean high) {
+        try {
+            Gpelibrary.changeFrameBufferPixel(high
+                    ? Gpelibrary.GS_FRAMEBUFFER_TYPE.ABGR8888
+                    : Gpelibrary.GS_FRAMEBUFFER_TYPE.RGBA4444);
+        } catch (Throwable ignored) { }
+    }
+
+    // ======================================================================
+
+    private static boolean contains(int[] a, int v) {
+        for (int i = 0; i < a.length; i++) if (a[i] == v) return true;
+        return false;
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+}

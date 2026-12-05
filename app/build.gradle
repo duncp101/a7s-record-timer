@@ -1,0 +1,36 @@
+apply plugin: 'com.android.application'
+
+android {
+    compileSdkVersion 10
+    buildToolsVersion '30.0.2'
+
+    defaultConfig {
+        applicationId "com.github.recordtimer"
+        minSdkVersion 10
+        targetSdkVersion 10
+        versionCode 1
+        versionName "0.1"
+        archivesBaseName = "RecordTimer-${versionName}"
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_6
+        targetCompatibility JavaVersion.VERSION_1_6
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url "https://jitpack.io" }
+}
+
+dependencies {
+    // Sony camera APIs: compile against stubs only, never package them
+    // (the real classes live in the camera firmware).
+    compileOnly 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
+}
