@@ -1,5 +1,10 @@
 # Changes
 
+## Wildeye 0.2
+
+- **Battery:** the app now listens for the camera's battery updates, the way Sony's own apps do, and no longer asks for a possibly stale reading. Each real change is logged as `BATTERY update from camera`. While asleep the values are only kept in memory (nothing is written); the sleep report on wake uses them. The log also says how many updates the camera has sent. If that number never rises, the A7S isn't reporting real battery levels to apps.
+- Tested in CameraTrap 0.1: Sony's monitor-off works on the A7S, so the screen goes fully dark in sleep.
+
 ## Wildeye 0.1 (based on CameraTrap 0.1)
 
 The app is renamed **Wildeye** and has its own icon (Viewfinder REC: white focus brackets around a red record dot). The internal package name is unchanged, so it installs over Record Timer and CameraTrap.

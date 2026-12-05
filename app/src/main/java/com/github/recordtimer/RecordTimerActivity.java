@@ -2,6 +2,7 @@ package com.github.recordtimer;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
@@ -123,6 +124,32 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private volatile String shutterText = "", apertureText = "", isoText = "", evText = "", batteryText = "";
     private int idleTicks;
 
+    // Latest battery values pushed by the camera (as Sony's own apps receive them)
+    private volatile int battPct = -1, battMv = -1, battTemp = Integer.MIN_VALUE, battPlugged = 0;
+    private volatile int battUpdates = 0;
+    private boolean battRegistered;
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        public void onReceive(Context c, Intent b) {
+            int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            int pct = scale > 0 && level >= 0 ? level * 100 / scale : -1;
+            int mv = b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+            int temp = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+            boolean changed = pct != battPct || mv != battMv;
+            battPct = pct; battMv = mv; battTemp = temp;
+            battPlugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            battUpdates++;
+            // Asleep: only remember the values; nothing is written until wake-up.
+            if (changed && !standby) {
+                Logger.log("BATTERY update from camera: " + pct + "% " + mv + "mV level=" + level + "/" + scale
+                        + (battPlugged != 0 ? " PLUGGED-IN" : "") + " (update #" + battUpdates + ")");
+                updateBatteryText();
+                refresh();
+            }
+        }
+    };
+
     // ======================================================================
     // Lifecycle
     // ======================================================================
@@ -137,7 +164,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Wildeye 0.1 start, " + android.os.Build.MODEL);
+        Logger.log("==== Wildeye 0.2 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -227,6 +254,13 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         surfaceHolder.addCallback(this);
         try { applyAutoPowerOff(); } catch (Throwable t) { Logger.error("auto power off", t); }
         refresh();
+        try {
+            Intent first = registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            battRegistered = true;
+            if (first != null) batteryReceiver.onReceive(this, first);
+        } catch (Throwable t) {
+            Logger.error("battery receiver", t);
+        }
         logBattery("app opened");
         startTimers();
     }
@@ -250,6 +284,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     /** {percent, millivolts}; -1 where unknown. */
     private int[] readBattery() {
+        if (battUpdates > 0) return new int[] { battPct, battMv };
         int[] r = { -1, -1 };
         try {
             Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -283,6 +318,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     /** Called on waking (or closing while asleep): how much battery the sleep used. */
     private void sleepReport() {
         if (sleepStartedAt == 0) return;
+        Logger.log("battery updates received from camera so far: " + battUpdates
+                + " (if this never rises, the camera is not reporting real battery levels)");
         long ms = SystemClock.elapsedRealtime() - sleepStartedAt;
         sleepStartedAt = 0;
         int[] now = readBattery();
@@ -312,6 +349,17 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void logBattery(String why) {
+        if (battUpdates > 0) {
+            StringBuilder sb = new StringBuilder("BATTERY ");
+            sb.append(battPct >= 0 ? battPct + "%" : "?%");
+            if (battMv > 0) sb.append(" ").append(battMv).append("mV");
+            if (battTemp != Integer.MIN_VALUE) sb.append(" ").append(battTemp / 10.0).append("C");
+            if (battPlugged != 0) sb.append(" PLUGGED-IN");
+            sb.append(" state=").append(powerState()).append(" updates=").append(battUpdates)
+              .append(" (").append(why).append(")");
+            Logger.log(sb.toString());
+            return;
+        }
         try {
             Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (b == null) { Logger.log("BATTERY unavailable (" + why + ")"); return; }
@@ -552,6 +600,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("onPause");
         if (standby) sleepReport();
         logBattery("app closing");
+        if (battRegistered) {
+            try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) { }
+            battRegistered = false;
+        }
         ui.removeCallbacksAndMessages(null);
         handler.removeCallbacksAndMessages(null);
         // Stop and release the recorder on its own thread, and wait for it.
