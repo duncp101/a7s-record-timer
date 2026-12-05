@@ -1,10 +1,13 @@
 package com.github.recordtimer;
 
+import android.content.Context;
 import android.os.Environment;
 import android.util.Log;
 
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -12,27 +15,59 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 
 /**
- * Writes a plain-text log to the root of the memory card (RECTIMER.TXT)
- * so problems on the camera can be read on a computer.
- * Pattern adapted from BetterManual's Logger (MIT).
+ * Log for debugging on the camera.
+ *
+ * While the app runs, lines go to the camera's INTERNAL memory, never the
+ * memory card: once the video recorder is prepared it takes over the card,
+ * and writing to the card from the app then blocks forever (v0.2/v0.3 froze).
+ *
+ * The internal log is copied to RECTIMER.TXT on the card at safe moments:
+ * when the app starts (before the recorder exists - this also rescues the
+ * log of a session that ended with the battery pulled) and when it closes
+ * (after the recorder is released).
  */
 public class Logger {
     private static final SimpleDateFormat TIME = new SimpleDateFormat("HH:mm:ss.SSS");
+    private static File internal;
 
-    public static File getFile() {
+    public static File cardFile() {
         return new File(Environment.getExternalStorageDirectory(), "RECTIMER.TXT");
+    }
+
+    public static synchronized void init(Context ctx) {
+        internal = new File(ctx.getFilesDir(), "rectimer-log.txt");
     }
 
     public static synchronized void log(String msg) {
         Log.i("RecordTimer", msg);
+        if (internal == null) return;
         try {
-            File f = getFile();
-            if (f.getParentFile() != null) f.getParentFile().mkdirs();
-            BufferedWriter w = new BufferedWriter(new FileWriter(f, true));
+            BufferedWriter w = new BufferedWriter(new FileWriter(internal, true));
             w.append(TIME.format(new Date())).append(' ').append(msg);
             w.newLine();
             w.close();
         } catch (Throwable ignored) { }
+    }
+
+    /** Append the internal log to the card and clear it. Only call when no recorder exists. */
+    public static synchronized void copyToCard(String header) {
+        if (internal == null || !internal.exists() || internal.length() == 0) return;
+        try {
+            BufferedReader r = new BufferedReader(new FileReader(internal));
+            BufferedWriter w = new BufferedWriter(new FileWriter(cardFile(), true));
+            w.append("---- ").append(header).append(" ----");
+            w.newLine();
+            String line;
+            while ((line = r.readLine()) != null) {
+                w.append(line);
+                w.newLine();
+            }
+            r.close();
+            w.close();
+            internal.delete();
+        } catch (Throwable t) {
+            Log.e("RecordTimer", "copy log to card failed", t);
+        }
     }
 
     public static void error(String what, Throwable t) {

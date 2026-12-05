@@ -98,7 +98,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         installCrashLogger();
-        Logger.log("==== Record Timer 0.3 start, " + android.os.Build.MODEL);
+        Logger.init(this);
+        // Rescue the log of a previous session (e.g. ended by pulling the battery).
+        Logger.copyToCard("previous session");
+        Logger.log("==== Record Timer 0.4 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -213,6 +216,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         try { setAutoPowerOffMode(true); } catch (Throwable ignored) { }
         setColorDepth(false);
+        Logger.log("onPause done, recorder released");
+        // Recorder and camera are released, so the card is free again.
+        Logger.copyToCard("session closed normally");
     }
 
     private void exitApp() {
@@ -383,6 +389,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             state = STARTING;
             message = "Preparing...";
             refresh();
+            Logger.log("recorder prepared, screen refreshed");
             handler.postDelayed(new Runnable() {
                 public void run() { state = IDLE; startClip(); }
             }, 600);
