@@ -3,6 +3,8 @@ package com.github.recordtimer;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.hardware.Camera;
@@ -123,7 +125,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 0.8 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 0.9 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -201,6 +203,46 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         ui.postDelayed(uiHeartbeat, 4500);
         ui.removeCallbacks(idleCheck);
         ui.postDelayed(idleCheck, 1000);
+        logBattery("app opened");
+        ui.removeCallbacks(batteryLog);
+        ui.postDelayed(batteryLog, 60000);
+    }
+
+    // ======================================================================
+    // Battery logging (one line a minute, plus at every state change)
+    // ======================================================================
+
+    private final Runnable batteryLog = new Runnable() {
+        public void run() {
+            logBattery("every minute");
+            ui.postDelayed(this, 60000);
+        }
+    };
+
+    private String powerState() {
+        if (state == RECORDING || state == STARTING) return "RECORDING";
+        return standby ? "ASLEEP" : "AWAKE";
+    }
+
+    private void logBattery(String why) {
+        try {
+            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (b == null) { Logger.log("BATTERY unavailable (" + why + ")"); return; }
+            int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            int mv = b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+            int temp = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+            int plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            StringBuilder sb = new StringBuilder("BATTERY ");
+            sb.append(scale > 0 && level >= 0 ? (level * 100 / scale) + "%" : "?%");
+            if (mv > 0) sb.append(" ").append(mv).append("mV");
+            if (temp != Integer.MIN_VALUE) sb.append(" ").append(temp / 10.0).append("C");
+            if (plugged != 0) sb.append(" PLUGGED-IN");
+            sb.append(" state=").append(powerState()).append(" (").append(why).append(")");
+            Logger.log(sb.toString());
+        } catch (Throwable t) {
+            Logger.error("battery read", t);
+        }
     }
 
     private void openCamera() {
@@ -270,10 +312,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         setPanel(false);
         applyAutoPowerOff();
         Logger.log("standby: camera off, screen dark");
+        logBattery("went to sleep");
     }
 
     private void exitStandby(boolean record) {
         Logger.log("standby: waking up, record=" + record);
+        logBattery("waking up");
         standby = false;
         lastActivity = SystemClock.elapsedRealtime();
         setPanel(true);
@@ -343,6 +387,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onPause() {
         super.onPause();
         Logger.log("onPause");
+        logBattery("app closing");
         ui.removeCallbacksAndMessages(null);
         handler.removeCallbacksAndMessages(null);
         // Stop and release the recorder on its own thread, and wait for it.
