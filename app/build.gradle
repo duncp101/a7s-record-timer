@@ -8,9 +8,9 @@ android {
         applicationId "com.github.recordtimer"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 10
-        versionName "1.0"
-        archivesBaseName = "RecordTimer-${versionName}"
+        versionCode 11
+        versionName "0.1"
+        archivesBaseName = "CameraTrap-${versionName}"
     }
     // Fixed signing key kept in the repo, so every build has the same
     // signature and new versions install over old ones on the camera.

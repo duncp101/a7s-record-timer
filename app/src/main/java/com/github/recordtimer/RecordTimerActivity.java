@@ -127,7 +127,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 1.0 start, " + android.os.Build.MODEL);
+        Logger.log("==== CameraTrap 0.1 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -152,7 +152,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         sleepCover.setTextColor(Color.BLACK);
         sleepCover.setTextSize(14);
         sleepCover.setGravity(Gravity.CENTER);
-        sleepCover.setText("Record Timer is sleeping\nremote / MOVIE = record, other buttons = wake");
+        sleepCover.setText("CameraTrap is sleeping\nremote / MOVIE = record, other buttons = wake");
         sleepCover.setVisibility(View.GONE);
         root.addView(sleepCover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
