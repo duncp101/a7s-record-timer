@@ -16,11 +16,13 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.sony.scalar.hardware.CameraEx;
+import com.sony.scalar.hardware.avio.DisplayManager;
 import com.sony.scalar.media.MediaRecorder;
 import com.sony.scalar.provider.AvindexStore;
 import com.sony.scalar.sysutil.ScalarInput;
@@ -49,6 +51,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ---- settings ---------------------------------------------------------
     private static final int[] LENGTHS = {
             5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1790 };
+    private static final int[] SLEEP_AFTER = { 0, 30, 60, 120, 300, 600 }; // seconds, 0 = never
     private static final String[] RETRIGGER = { "Stop early", "Extend clip", "Ignore" };
     private static final int RT_STOP = 0, RT_EXTEND = 1, RT_IGNORE = 2;
 
@@ -71,6 +74,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private SharedPreferences prefs;
     private int lengthIndex, retrigger;
     private boolean allowSleep, recordOnWake;
+    private int sleepIndex;                 // index into SLEEP_AFTER
+    private volatile boolean standby;       // app's own sleep: camera closed, screen dark
+    private volatile long lastActivity;
+    private boolean surfaceReady;
+    private DisplayManager displayManager;
+    private TextView sleepCover;
     private int[] triggers;
 
     // ---- camera -----------------------------------------------------------
@@ -111,7 +120,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 0.6 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 0.7 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -129,6 +138,16 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         root.addView(menuView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
+
+        sleepCover = new TextView(this);
+        sleepCover.setBackgroundColor(Color.BLACK);
+        sleepCover.setTextColor(0xFF303030);
+        sleepCover.setTextSize(14);
+        sleepCover.setGravity(Gravity.CENTER);
+        sleepCover.setText("Record Timer is sleeping\nremote / MOVIE = record, other buttons = wake");
+        sleepCover.setVisibility(View.GONE);
+        root.addView(sleepCover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
 
         setContentView(root);
         surfaceHolder = surface.getHolder();
@@ -160,6 +179,27 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         recordWhenReady = wokeUp && allowSleep && recordOnWake;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
 
+        standby = false;
+        sleepCover.setVisibility(View.GONE);
+        try { displayManager = new DisplayManager(); } catch (Throwable t) { Logger.error("display manager", t); }
+        setSavingBattery(false);
+        lastActivity = SystemClock.elapsedRealtime();
+        openCamera();
+        try {
+            Logger.log("mode dial status=" + ScalarInput.getKeyStatus(ScalarInput.ISV_KEY_MODE_DIAL).status);
+        } catch (Throwable t) { Logger.error("mode dial", t); }
+        surfaceHolder.addCallback(this);
+        try { applyAutoPowerOff(); } catch (Throwable t) { Logger.error("auto power off", t); }
+        refresh();
+        handler.removeCallbacks(heartbeat);
+        handler.postDelayed(heartbeat, 3000);
+        ui.removeCallbacks(uiHeartbeat);
+        ui.postDelayed(uiHeartbeat, 4500);
+        ui.removeCallbacks(idleCheck);
+        ui.postDelayed(idleCheck, 1000);
+    }
+
+    private void openCamera() {
         camera = null;
         try {
             Logger.log("step 1: open camera in movie mode");
@@ -181,16 +221,77 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 message = "Could not open camera: " + Logger.brief(t);
             }
         }
+    }
+
+    private void startPreviewNow() {
+        if (camera == null || !surfaceReady) return;
         try {
-            Logger.log("mode dial status=" + ScalarInput.getKeyStatus(ScalarInput.ISV_KEY_MODE_DIAL).status);
-        } catch (Throwable t) { Logger.error("mode dial", t); }
-        surfaceHolder.addCallback(this);
-        try { applyAutoPowerOff(); } catch (Throwable t) { Logger.error("auto power off", t); }
+            Camera cam = camera.getNormalCamera();
+            cam.setPreviewDisplay(surfaceHolder);
+            cam.startPreview();
+            Logger.log("live view started");
+        } catch (Throwable t) {
+            Logger.error("start live view", t);
+            message = "Live view failed: " + Logger.brief(t);
+        }
+    }
+
+    // ======================================================================
+    // The app's own sleep ("standby")
+    // ======================================================================
+
+    private final Runnable idleCheck = new Runnable() {
+        public void run() {
+            int after = SLEEP_AFTER[sleepIndex];
+            if (after > 0 && !standby && state == IDLE && !learning
+                    && SystemClock.elapsedRealtime() - lastActivity >= after * 1000L) {
+                enterStandby();
+            }
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private void enterStandby() {
+        Logger.log("standby: going to sleep after " + SLEEP_AFTER[sleepIndex] + "s idle");
+        standby = true;
+        runOnWorkerAndWait(new Runnable() { public void run() { releaseRecorder(); } }, 3000);
+        if (camera != null) {
+            try { camera.getNormalCamera().stopPreview(); } catch (Throwable ignored) { }
+            try { camera.release(); } catch (Throwable t) { Logger.error("camera release (standby)", t); }
+            camera = null;
+        }
+        sleepCover.setVisibility(View.VISIBLE);
+        setSavingBattery(true);
+        applyAutoPowerOff();
+        Logger.log("standby: camera off, screen dark");
+    }
+
+    private void exitStandby(boolean record) {
+        Logger.log("standby: waking up, record=" + record);
+        standby = false;
+        lastActivity = SystemClock.elapsedRealtime();
+        sleepCover.setVisibility(View.GONE);
+        setSavingBattery(false);
+        openCamera();
+        startPreviewNow();
+        applyAutoPowerOff();
+        message = record ? "Woke up: recording" : "Woke up";
         refresh();
-        handler.removeCallbacks(heartbeat);
-        handler.postDelayed(heartbeat, 3000);
-        ui.removeCallbacks(uiHeartbeat);
-        ui.postDelayed(uiHeartbeat, 4500);
+        if (record) {
+            handler.postDelayed(new Runnable() {
+                public void run() { if (state == IDLE) startClip(); }
+            }, 400);
+        }
+    }
+
+    private void setSavingBattery(boolean on) {
+        if (displayManager == null) return;
+        try {
+            displayManager.setSavingBatteryMode(on ? DisplayManager.SAVING_BATTERY_ON : DisplayManager.SAVING_BATTERY_OFF);
+            Logger.log("display saving battery " + (on ? "ON" : "OFF"));
+        } catch (Throwable t) {
+            Logger.error("saving battery mode", t);
+        }
     }
 
     private void installCrashLogger() {
@@ -227,6 +328,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             }
         }, 5000);
         surfaceHolder.removeCallback(this);
+        standby = false;
+        setSavingBattery(false);
+        if (displayManager != null) {
+            try { displayManager.finish(); } catch (Throwable ignored) { }
+            displayManager = null;
+        }
         if (camera != null) {
             try { camera.getNormalCamera().stopPreview(); } catch (Throwable ignored) { }
             try { camera.release(); } catch (Throwable t) { Logger.error("camera release", t); }
@@ -276,6 +383,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
         Logger.log("surfaceCreated, camera=" + (camera != null));
         if (camera == null) { refresh(); return; }
         try {
@@ -332,7 +440,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
 
     @Override
-    public void surfaceDestroyed(SurfaceHolder holder) { }
+    public void surfaceDestroyed(SurfaceHolder holder) { surfaceReady = false; }
 
     private void setupRecorder() {
         releaseRecorder();
@@ -507,6 +615,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void onRecStopped() {
         Logger.log("onRecStopped state=" + state);
+        lastActivity = SystemClock.elapsedRealtime();
         boolean cameraStoppedItself = (state == RECORDING);
         handler.removeCallbacks(ticker);
         state = IDLE;
@@ -540,6 +649,17 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int sc = event.getScanCode();
         if (event.getRepeatCount() > 0) return true;
+        lastActivity = SystemClock.elapsedRealtime();
+
+        if (standby) {
+            if (sc == ScalarInput.ISV_KEY_DELETE || sc == ScalarInput.ISV_KEY_SK2) {
+                exitApp();
+                return true;
+            }
+            Logger.log("standby: woken by key " + sc);
+            exitStandby(contains(triggers, sc));
+            return true;
+        }
 
         if (learning) {
             if (contains(NAV_KEYS, sc) || sc == 0) {
@@ -623,7 +743,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 retrigger = (retrigger + RETRIGGER.length + dir) % RETRIGGER.length;
                 break;
             case ROW_SLEEP:
-                allowSleep = !allowSleep;
+                sleepIndex = clamp(sleepIndex + dir, 0, SLEEP_AFTER.length - 1);
+                allowSleep = sleepIndex > 0;
+                lastActivity = SystemClock.elapsedRealtime();
                 if (allowSleep) {
                     handler.post(new Runnable() { public void run() {
                         if (state == IDLE && recorderReady) {
@@ -668,7 +790,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             case IDLE:
                 s.append(camera != null ? "READY  " : "NO CAMERA  ")
                  .append("clip ").append(fmt(LENGTHS[lengthIndex]))
-                 .append(allowSleep ? "   sleep: ON" : "   sleep: OFF");
+                 .append(allowSleep ? "   sleep after " + fmt(SLEEP_AFTER[sleepIndex]) : "   sleep: OFF");
                 break;
             case STARTING:
                 s.append("STARTING...");
@@ -695,8 +817,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         StringBuilder m = new StringBuilder();
         line(m, ROW_LENGTH, "Clip length", fmt(LENGTHS[lengthIndex]));
         line(m, ROW_RETRIGGER, "Trigger while recording", RETRIGGER[retrigger]);
-        line(m, ROW_SLEEP, "While waiting", allowSleep ? "Allow camera sleep" : "Stay awake");
-        line(m, ROW_WAKE, "On wake-up", allowSleep ? (recordOnWake ? "Record a clip" : "Just wait") : "(only with sleep)");
+        line(m, ROW_SLEEP, "Sleep when idle", allowSleep ? "after " + fmt(SLEEP_AFTER[sleepIndex]) : "Off (stay awake)");
+        line(m, ROW_WAKE, "If camera powers down", allowSleep ? (recordOnWake ? "record on wake-up" : "just wait") : "(only with sleep)");
         line(m, ROW_LEARN, "Add trigger button", learning ? "WAITING..." : "press ●");
         line(m, ROW_RESET, "Reset trigger buttons", "press ●");
         m.append("Triggers: ");
@@ -743,7 +865,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void loadSettings() {
         lengthIndex = clamp(prefs.getInt("length", 6), 0, LENGTHS.length - 1); // 1m
         retrigger = clamp(prefs.getInt("retrigger", RT_STOP), 0, RETRIGGER.length - 1);
-        allowSleep = prefs.getBoolean("allowSleep", false);
+        sleepIndex = clamp(prefs.getInt("sleepAfter", prefs.getBoolean("allowSleep", false) ? 2 : 0),
+                0, SLEEP_AFTER.length - 1);
+        allowSleep = sleepIndex > 0;
         recordOnWake = prefs.getBoolean("recordOnWake", true);
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
@@ -754,7 +878,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         StringBuilder k = new StringBuilder();
         for (int i = 0; i < triggers.length; i++) k.append(i > 0 ? "," : "").append(triggers[i]);
         Logger.log("settings " + why + ": length=" + LENGTHS[lengthIndex] + "s retrigger=" + RETRIGGER[retrigger]
-                + " allowSleep=" + allowSleep + " recordOnWake=" + recordOnWake + " triggers=" + k);
+ + " sleepAfter=" + SLEEP_AFTER[sleepIndex] + "s recordOnWake=" + recordOnWake + " triggers=" + k);
     }
 
     private void saveSettings() {
@@ -767,6 +891,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
              .putInt("length", lengthIndex)
              .putInt("retrigger", retrigger)
              .putBoolean("allowSleep", allowSleep)
+             .putInt("sleepAfter", sleepIndex)
              .putBoolean("recordOnWake", recordOnWake)
              .putString("triggers", k.toString())
              .commit();
@@ -800,8 +925,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ======================================================================
 
     private void applyAutoPowerOff() {
-        boolean busy = state != IDLE;
-        setAutoPowerOffMode(!busy && allowSleep);
+        setAutoPowerOffMode(standby && state == IDLE);
     }
 
     private void setAutoPowerOffMode(boolean enable) {
