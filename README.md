@@ -1,4 +1,4 @@
-# Record Timer for the Sony A7S
+# Wildeye (formerly Record Timer / CameraTrap) for the Sony A7S
 
 A PlayMemories-style camera app that runs **inside** the original Sony A7S (ILCE-7S). It adds its own menu with a clip-length setting:
 

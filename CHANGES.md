@@ -1,5 +1,29 @@
 # Changes
 
+## Wildeye 0.1 (based on CameraTrap 0.1)
+
+The app is renamed **Wildeye** and has its own icon (Viewfinder REC: white focus brackets around a red record dot). The internal package name is unchanged, so it installs over Record Timer and CameraTrap.
+
+Screen:
+- **Top-left corner:** "Wildeye", the status (READY / ● REC with elapsed time and time left / SAVING) and messages.
+- **Top-right corner:** when the camera trap is on, a **CAMERA TRAP - sleep in 30s** countdown. It resets whenever a button is pressed or a clip ends.
+- **Bottom bar:** the camera's own settings, as in normal live view: shutter speed, aperture, ISO, exposure compensation, clip length and battery %. These update live when you change them on the camera.
+
+Menu, near the bottom, headed WILDEYE:
+- **Clip Length**
+- **Extend Trigger:** ON = a trigger during a clip restarts its countdown; OFF = the trigger is ignored. "Stop early" is removed.
+- **Start Camera Trap:** ON = sleeps after 30 seconds idle (always 30 s); OFF = stays awake.
+- **Advanced ▶**, which opens:
+  - If camera powers down: record on wake-up / just wait
+  - Add trigger button
+  - Reset trigger buttons
+  - Back
+  - the list of trigger buttons
+
+Controls: ▲▼ choose, ◀▶ change, ● select. MENU hides the menu (in Advanced it goes back). Trash exits.
+
+Settings carry over. An old "Stop early" setting becomes Extend Trigger OFF; any old sleep time becomes Camera Trap ON. The log file is still RECTIMER.TXT.
+
 ## CameraTrap 0.1 (based on Record Timer v0.8)
 
 The app is renamed **CameraTrap**. It keeps the same internal package name (`com.github.recordtimer`), so it installs over Record Timer and keeps your settings and learned trigger buttons. On the camera it now appears in the Application List as **CameraTrap**.

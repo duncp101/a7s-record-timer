@@ -21,6 +21,8 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.util.Pair;
 import android.widget.TextView;
 
 import com.sony.scalar.hardware.CameraEx;
@@ -53,7 +55,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ---- settings ---------------------------------------------------------
     private static final int[] LENGTHS = {
             5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1790 };
-    private static final int[] SLEEP_AFTER = { 0, 30, 60, 120, 300, 600 }; // seconds, 0 = never
+    private static final int[] SLEEP_AFTER = { 0, 30 }; // camera trap off / on: always 30 s
     private static final String[] RETRIGGER = { "Stop early", "Extend clip", "Ignore" };
     private static final int RT_STOP = 0, RT_EXTEND = 1, RT_IGNORE = 2;
 
@@ -63,8 +65,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             ScalarInput.ISV_KEY_LANC_STASTOP, // wired remote START/STOP
             ScalarInput.ISV_KEY_S2 };         // full press (camera or cable release)
 
-    private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2,
-            ROW_WAKE = 3, ROW_LEARN = 4, ROW_RESET = 5, ROWS = 6;
+    // Main menu
+    private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2, ROW_ADVANCED = 3, ROWS = 4;
+    // Advanced menu
+    private static final int A_WAKE = 0, A_LEARN = 1, A_RESET = 2, A_BACK = 3, A_ROWS = 4;
 
     // Keys the menu uses, so they can never be learned as triggers.
     private static final int[] NAV_KEYS = {
@@ -109,9 +113,15 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private boolean learning;
     private boolean recordWhenReady;
     private int row;
+    private boolean advanced;   // showing the Advanced menu
+    private int advRow;
     private volatile String message = "";
 
-    private TextView statusView, menuView;
+    private TextView cornerView, countdownView, menuView, infoView;
+
+    // Live camera readout (as in Sony's normal live view)
+    private volatile String shutterText = "", apertureText = "", isoText = "", evText = "", batteryText = "";
+    private int idleTicks;
 
     // ======================================================================
     // Lifecycle
@@ -127,7 +137,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== CameraTrap 0.1 start, " + android.os.Build.MODEL);
+        Logger.log("==== Wildeye 0.1 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -137,13 +147,30 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
 
-        statusView = makeText(22, Gravity.TOP | Gravity.LEFT);
-        root.addView(statusView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP));
+        // Top-left corner: "Wildeye" and the status
+        cornerView = makeText(18, Gravity.LEFT);
+        root.addView(cornerView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.LEFT));
 
-        menuView = makeText(17, Gravity.BOTTOM | Gravity.LEFT);
-        root.addView(menuView, new FrameLayout.LayoutParams(
+        // Top-right corner: camera trap countdown
+        countdownView = makeText(18, Gravity.RIGHT);
+        countdownView.setTextColor(0xFFF2A83B);
+        root.addView(countdownView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.RIGHT));
+
+        // Bottom: menu, then the camera's own settings bar
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        menuView = makeText(16, Gravity.LEFT);
+        bottom.addView(menuView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        infoView = makeText(17, Gravity.CENTER);
+        infoView.setBackgroundColor(0xCC000000);
+        bottom.addView(infoView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(bottom, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
 
@@ -152,7 +179,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         sleepCover.setTextColor(Color.BLACK);
         sleepCover.setTextSize(14);
         sleepCover.setGravity(Gravity.CENTER);
-        sleepCover.setText("CameraTrap is sleeping\nremote / MOVIE = record, other buttons = wake");
+        sleepCover.setText("Wildeye is sleeping\nremote / MOVIE = record, other buttons = wake");
         sleepCover.setVisibility(View.GONE);
         root.addView(sleepCover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
@@ -193,6 +220,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         setSavingBattery(false);
         lastActivity = SystemClock.elapsedRealtime();
         openCamera();
+        setupCameraInfo();
         try {
             Logger.log("mode dial status=" + ScalarInput.getKeyStatus(ScalarInput.ISV_KEY_MODE_DIAL).status);
         } catch (Throwable t) { Logger.error("mode dial", t); }
@@ -328,6 +356,70 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
     }
 
+    // ======================================================================
+    // Camera settings readout
+    // ======================================================================
+
+    private void setupCameraInfo() {
+        if (camera == null) return;
+        try {
+            Camera.Parameters p = camera.getNormalCamera().getParameters();
+            CameraEx.ParametersModifier m = camera.createParametersModifier(p);
+            try {
+                Pair<Integer, Integer> sp = m.getShutterSpeed();
+                shutterText = formatShutter(sp.first, sp.second);
+            } catch (Throwable ignored) { }
+            try {
+                int a = m.getAperture();
+                apertureText = a > 0 ? String.format("F%.1f", a / 100.0f) : "";
+            } catch (Throwable ignored) { }
+            try {
+                int iso = m.getISOSensitivity();
+                isoText = iso > 0 ? "ISO " + iso : "ISO AUTO";
+            } catch (Throwable ignored) { }
+            try {
+                float ev = p.getExposureCompensation() * p.getExposureCompensationStep();
+                evText = (ev > 0 ? "+" : ev < 0 ? "" : "±") + String.format("%.1f", ev);
+            } catch (Throwable ignored) { }
+        } catch (Throwable t) {
+            Logger.error("read camera settings", t);
+        }
+        try {
+            camera.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
+                public void onShutterSpeedChange(CameraEx.ShutterSpeedInfo i, CameraEx c) {
+                    shutterText = formatShutter(i.currentShutterSpeed_n, i.currentShutterSpeed_d);
+                    refresh();
+                }
+            });
+            camera.setApertureChangeListener(new CameraEx.ApertureChangeListener() {
+                public void onApertureChange(CameraEx.ApertureInfo i, CameraEx c) {
+                    apertureText = i.currentAperture > 0 ? String.format("F%.1f", i.currentAperture / 100.0f) : "";
+                    refresh();
+                }
+            });
+            camera.setAutoISOSensitivityListener(new CameraEx.AutoISOSensitivityListener() {
+                public void onChanged(int iso, CameraEx c) {
+                    isoText = "ISO " + iso;
+                    refresh();
+                }
+            });
+        } catch (Throwable t) {
+            Logger.error("camera setting listeners", t);
+        }
+        updateBatteryText();
+    }
+
+    private static String formatShutter(int n, int d) {
+        if (n == 1 && d != 1 && d != 2) return n + "/" + d;
+        if (d == 1) return n == 65535 ? "BULB" : n + "\"";
+        return String.format("%.1f\"", (float) n / d);
+    }
+
+    private void updateBatteryText() {
+        int[] b = readBattery();
+        batteryText = b[0] >= 0 ? "BATT " + b[0] + "%" : "";
+    }
+
     private void startPreviewNow() {
         if (camera == null || !surfaceReady) return;
         try {
@@ -353,6 +445,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 enterStandby();
                 return; // timers stay off while asleep
             }
+            if (after > 0 && !standby) refreshCountdown();
+            if (++idleTicks % 30 == 0 && !standby) { updateBatteryText(); refresh(); }
             ui.postDelayed(this, 1000);
         }
     };
@@ -390,6 +484,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         setSavingBattery(false);
         sleepCover.setVisibility(View.GONE);
         openCamera();
+        setupCameraInfo();
         applyAutoPowerOff();
         if (message.length() == 0 || !message.startsWith("Slept")) {
             message = record ? "Woke up: recording" : "Woke up";
@@ -544,7 +639,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             message = "Live view failed: " + Logger.brief(t);
         }
         refresh();
-        Logger.log("screen text set: " + statusView.getText());
+        Logger.log("screen text set: " + cornerView.getText());
         if (recordAfterSurface) {
             recordAfterSurface = false;
             recordSoon();
@@ -835,7 +930,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         switch (sc) {
             case ScalarInput.ISV_KEY_MENU:
             case ScalarInput.ISV_KEY_SK1:
-                menuVisible = !menuVisible;
+                if (advanced) advanced = false;      // back to main menu
+                else menuVisible = !menuVisible;
                 break;
             case ScalarInput.ISV_KEY_DELETE:
             case ScalarInput.ISV_KEY_SK2:
@@ -843,26 +939,39 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 exitApp();
                 return true;
             case ScalarInput.ISV_KEY_UP:
-                if (menuVisible) row = (row + ROWS - 1) % ROWS;
+                if (!menuVisible) break;
+                if (advanced) advRow = (advRow + A_ROWS - 1) % A_ROWS;
+                else row = (row + ROWS - 1) % ROWS;
                 break;
             case ScalarInput.ISV_KEY_DOWN:
-                if (menuVisible) row = (row + 1) % ROWS;
+                if (!menuVisible) break;
+                if (advanced) advRow = (advRow + 1) % A_ROWS;
+                else row = (row + 1) % ROWS;
                 break;
             case ScalarInput.ISV_KEY_LEFT:
-                if (menuVisible) changeSetting(-1);
+                if (!menuVisible) break;
+                if (advanced && advRow != A_WAKE) advanced = false;
+                else changeSetting(-1);
                 break;
             case ScalarInput.ISV_KEY_RIGHT:
-                if (menuVisible) changeSetting(+1);
+                if (!menuVisible) break;
+                if (!advanced && row == ROW_ADVANCED) { advanced = true; advRow = 0; }
+                else changeSetting(+1);
                 break;
             case ScalarInput.ISV_KEY_ENTER:
                 if (!menuVisible) { menuVisible = true; break; }
-                if (row == ROW_LEARN) {
+                if (!advanced) {
+                    if (row == ROW_ADVANCED) { advanced = true; advRow = 0; }
+                    else changeSetting(+1);
+                } else if (advRow == A_LEARN) {
                     learning = true;
                     message = "Press the remote button now (any menu key cancels)";
-                } else if (row == ROW_RESET) {
+                } else if (advRow == A_RESET) {
                     triggers = DEFAULT_TRIGGERS.clone();
                     saveSettings();
                     message = "Trigger buttons reset";
+                } else if (advRow == A_BACK) {
+                    advanced = false;
                 } else {
                     changeSetting(+1);
                 }
@@ -884,6 +993,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void changeSetting(int dir) {
+        if (advanced) {
+            if (advRow == A_WAKE) { recordOnWake = !recordOnWake; saveSettings(); }
+            return;
+        }
         if (state != IDLE && row != ROW_RETRIGGER) {
             message = "Stop the clip to change this";
             return;
@@ -893,10 +1006,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 lengthIndex = clamp(lengthIndex + dir, 0, LENGTHS.length - 1);
                 break;
             case ROW_RETRIGGER:
-                retrigger = (retrigger + RETRIGGER.length + dir) % RETRIGGER.length;
+                // Extend Trigger: on = extend the clip, off = ignore
+                retrigger = (retrigger == RT_EXTEND) ? RT_IGNORE : RT_EXTEND;
                 break;
             case ROW_SLEEP:
-                sleepIndex = clamp(sleepIndex + dir, 0, SLEEP_AFTER.length - 1);
+                // Start Camera Trap: on (sleep after 30 s) / off (stay awake)
+                sleepIndex = sleepIndex > 0 ? 0 : 1;
                 allowSleep = sleepIndex > 0;
                 lastActivity = SystemClock.elapsedRealtime();
                 if (allowSleep) {
@@ -910,13 +1025,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 }
                 applyAutoPowerOff();
                 break;
-            case ROW_WAKE:
-                recordOnWake = !recordOnWake;
-                break;
             default:
                 return;
         }
         saveSettings();
+        refreshCountdown();
     }
 
     // ======================================================================
@@ -937,13 +1050,39 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
     }
 
+    /** Top-right countdown to the camera trap's sleep. */
+    private void refreshCountdown() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { refresh(); return; }
+        if (!allowSleep || standby) {
+            countdownView.setVisibility(View.GONE);
+            return;
+        }
+        countdownView.setVisibility(View.VISIBLE);
+        if (state != IDLE) {
+            countdownView.setText("CAMERA TRAP\nrecording");
+            return;
+        }
+        long left = SLEEP_AFTER[sleepIndex] - (SystemClock.elapsedRealtime() - lastActivity) / 1000;
+        if (left < 0) left = 0;
+        countdownView.setText("CAMERA TRAP\nsleep in " + left + "s");
+    }
+
     private void drawScreen() {
-        StringBuilder s = new StringBuilder();
+        refreshCountdown();
+
+        StringBuilder info = new StringBuilder();
+        appendInfo(info, shutterText);
+        appendInfo(info, apertureText);
+        appendInfo(info, isoText);
+        appendInfo(info, evText);
+        appendInfo(info, "CLIP " + fmt(LENGTHS[lengthIndex]));
+        appendInfo(info, batteryText);
+        infoView.setText(info);
+
+        StringBuilder s = new StringBuilder("Wildeye\n");
         switch (state) {
             case IDLE:
-                s.append(camera != null ? "READY  " : "NO CAMERA  ")
-                 .append("clip ").append(fmt(LENGTHS[lengthIndex]))
-                 .append(allowSleep ? "   sleep after " + fmt(SLEEP_AFTER[sleepIndex]) : "   sleep: OFF");
+                s.append(camera != null ? "READY" : "NO CAMERA");
                 break;
             case STARTING:
                 s.append("STARTING...");
@@ -960,31 +1099,50 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 break;
         }
         if (message.length() > 0) s.append("\n").append(message);
-        statusView.setText(s);
-        statusView.setTextColor(state == RECORDING ? 0xFFFF5050 : Color.WHITE);
+        cornerView.setText(s);
+        cornerView.setTextColor(state == RECORDING ? 0xFFFF5050 : Color.WHITE);
 
         if (!menuVisible) {
-            menuView.setText("MENU: settings");
+            menuView.setText("MENU: Wildeye settings");
             return;
         }
         StringBuilder m = new StringBuilder();
-        line(m, ROW_LENGTH, "Clip length", fmt(LENGTHS[lengthIndex]));
-        line(m, ROW_RETRIGGER, "Trigger while recording", RETRIGGER[retrigger]);
-        line(m, ROW_SLEEP, "Sleep when idle", allowSleep ? "after " + fmt(SLEEP_AFTER[sleepIndex]) : "Off (stay awake)");
-        line(m, ROW_WAKE, "If camera powers down", allowSleep ? (recordOnWake ? "record on wake-up" : "just wait") : "(only with sleep)");
-        line(m, ROW_LEARN, "Add trigger button", learning ? "WAITING..." : "press ●");
-        line(m, ROW_RESET, "Reset trigger buttons", "press ●");
-        m.append("Triggers: ");
-        for (int i = 0; i < triggers.length; i++) {
-            if (i > 0) m.append(", ");
-            m.append(keyName(triggers[i]));
+        if (!advanced) {
+            m.append("WILDEYE\n");
+            line(m, row == ROW_LENGTH, "Clip Length", fmt(LENGTHS[lengthIndex]));
+            line(m, row == ROW_RETRIGGER, "Extend Trigger",
+                    retrigger == RT_EXTEND ? "ON (extend clip)" : "OFF (ignore)");
+            line(m, row == ROW_SLEEP, "Start Camera Trap",
+                    allowSleep ? "ON (sleep after 30s)" : "OFF (stay awake)");
+            line(m, row == ROW_ADVANCED, "Advanced", "▶");
+            m.append("▲▼ choose  ◀▶ change  MENU hide  ␡ exit");
+        } else {
+            m.append("WILDEYE: ADVANCED\n");
+            line(m, advRow == A_WAKE, "If camera powers down",
+                    recordOnWake ? "record on wake-up" : "just wait");
+            line(m, advRow == A_LEARN, "Add trigger button", learning ? "WAITING..." : "press ●");
+            line(m, advRow == A_RESET, "Reset trigger buttons", "press ●");
+            line(m, advRow == A_BACK, "Back", "");
+            m.append("   Triggers: ");
+            for (int i = 0; i < triggers.length; i++) {
+                if (i > 0) m.append(", ");
+                m.append(keyName(triggers[i]));
+            }
+            m.append("\n▲▼ choose  ● select  MENU back  ␡ exit");
         }
-        m.append("\n▲▼ choose  ◀▶ change  MENU hide  ␡ exit");
         menuView.setText(m);
     }
 
-    private void line(StringBuilder m, int r, String label, String value) {
-        m.append(r == row ? "▶ " : "   ").append(label).append(": ").append(value).append("\n");
+    private void line(StringBuilder m, boolean selected, String label, String value) {
+        m.append(selected ? "▶ " : "   ").append(label);
+        if (value.length() > 0) m.append(": ").append(value);
+        m.append("\n");
+    }
+
+    private static void appendInfo(StringBuilder b, String part) {
+        if (part == null || part.length() == 0) return;
+        if (b.length() > 0) b.append("    ");
+        b.append(part);
     }
 
     private static String fmt(long seconds) {
@@ -1017,10 +1175,13 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void loadSettings() {
         lengthIndex = clamp(prefs.getInt("length", 6), 0, LENGTHS.length - 1); // 1m
-        retrigger = clamp(prefs.getInt("retrigger", RT_STOP), 0, RETRIGGER.length - 1);
-        sleepIndex = clamp(prefs.getInt("sleepAfter", prefs.getBoolean("allowSleep", false) ? 2 : 0),
-                0, SLEEP_AFTER.length - 1);
-        allowSleep = sleepIndex > 0;
+        // Extend Trigger: only extend / ignore now ("stop early" removed)
+        retrigger = prefs.getInt("retrigger", RT_IGNORE) == RT_EXTEND ? RT_EXTEND : RT_IGNORE;
+        // Start Camera Trap: on/off (older versions stored a sleep time)
+        boolean trap = prefs.contains("trap") ? prefs.getBoolean("trap", false)
+                : prefs.getInt("sleepAfter", prefs.getBoolean("allowSleep", false) ? 1 : 0) > 0;
+        sleepIndex = trap ? 1 : 0;
+        allowSleep = trap;
         recordOnWake = prefs.getBoolean("recordOnWake", true);
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
@@ -1031,7 +1192,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         StringBuilder k = new StringBuilder();
         for (int i = 0; i < triggers.length; i++) k.append(i > 0 ? "," : "").append(triggers[i]);
         Logger.log("settings " + why + ": length=" + LENGTHS[lengthIndex] + "s retrigger=" + RETRIGGER[retrigger]
- + " sleepAfter=" + SLEEP_AFTER[sleepIndex] + "s recordOnWake=" + recordOnWake + " triggers=" + k);
+ + " cameraTrap=" + allowSleep + " recordOnWake=" + recordOnWake + " triggers=" + k);
     }
 
     private void saveSettings() {
@@ -1044,7 +1205,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
              .putInt("length", lengthIndex)
              .putInt("retrigger", retrigger)
              .putBoolean("allowSleep", allowSleep)
-             .putInt("sleepAfter", sleepIndex)
+             .putBoolean("trap", allowSleep)
              .putBoolean("recordOnWake", recordOnWake)
              .putString("triggers", k.toString())
              .commit();
