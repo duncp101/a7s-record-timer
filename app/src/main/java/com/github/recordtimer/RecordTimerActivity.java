@@ -98,7 +98,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         installCrashLogger();
-        Logger.log("==== Record Timer 0.2 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 0.3 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -168,9 +168,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 message = "Could not open camera: " + Logger.brief(t);
             }
         }
+        try {
+            Logger.log("mode dial status=" + ScalarInput.getKeyStatus(ScalarInput.ISV_KEY_MODE_DIAL).status);
+        } catch (Throwable t) { Logger.error("mode dial", t); }
         surfaceHolder.addCallback(this);
         try { applyAutoPowerOff(); } catch (Throwable t) { Logger.error("auto power off", t); }
         refresh();
+        handler.removeCallbacks(heartbeat);
+        handler.postDelayed(heartbeat, 3000);
     }
 
     private void installCrashLogger() {
@@ -234,11 +239,36 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             message = "Live view failed: " + Logger.brief(t);
         }
         refresh();
-        // Set the recorder up a moment later, so a recorder problem can't
-        // take live view down with it.
-        handler.postDelayed(new Runnable() {
-            public void run() { setupRecorder(); refresh(); }
-        }, 700);
+        Logger.log("screen text set: " + statusView.getText());
+        // v0.3: the recorder is NOT set up here any more. It is set up when
+        // a clip is triggered, to test whether preparing it blanks the screen.
+        if (recordWhenReady) {
+            recordWhenReady = false;
+            handler.postDelayed(new Runnable() {
+                public void run() { if (state == IDLE) startClip(); }
+            }, 800);
+        }
+    }
+
+    private final Runnable heartbeat = new Runnable() {
+        public void run() {
+            Logger.log("alive: state=" + state + " recorderReady=" + recorderReady
+                    + " menu=" + menuVisible + " msg=" + message);
+            handler.postDelayed(this, 3000);
+        }
+    };
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        Logger.log("key " + (event.getAction() == KeyEvent.ACTION_DOWN ? "down" : "up")
+                + " scancode=" + event.getScanCode() + " keycode=" + event.getKeyCode()
+                + " repeat=" + event.getRepeatCount());
+        try {
+            return super.dispatchKeyEvent(event);
+        } catch (Throwable t) {
+            Logger.error("key handling", t);
+            return true;
+        }
     }
 
     @Override
@@ -349,6 +379,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         if (!recorderReady) {
             if (camera != null) setupRecorder();
             if (!recorderReady) { refresh(); return; }
+            // First use: give the freshly prepared recorder a moment, then start.
+            state = STARTING;
+            message = "Preparing...";
+            refresh();
+            handler.postDelayed(new Runnable() {
+                public void run() { state = IDLE; startClip(); }
+            }, 600);
+            return;
         }
         state = STARTING;
         message = "";
