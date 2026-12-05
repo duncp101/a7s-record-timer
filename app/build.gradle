@@ -8,8 +8,8 @@ android {
         applicationId "com.github.recordtimer"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 7
-        versionName "0.7"
+        versionCode 8
+        versionName "0.8"
         archivesBaseName = "RecordTimer-${versionName}"
     }
     // Fixed signing key kept in the repo, so every build has the same

@@ -80,6 +80,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private boolean surfaceReady;
     private DisplayManager displayManager;
     private TextView sleepCover;
+    private SurfaceView surfaceView;
+    private volatile boolean recordAfterSurface;
+    private boolean panelOff;
     private int[] triggers;
 
     // ---- camera -----------------------------------------------------------
@@ -120,12 +123,13 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 0.7 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 0.8 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
         FrameLayout root = new FrameLayout(this);
         SurfaceView surface = new SurfaceView(this);
+        surfaceView = surface;
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
 
@@ -141,7 +145,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
         sleepCover = new TextView(this);
         sleepCover.setBackgroundColor(Color.BLACK);
-        sleepCover.setTextColor(0xFF303030);
+        sleepCover.setTextColor(Color.BLACK);
         sleepCover.setTextSize(14);
         sleepCover.setGravity(Gravity.CENTER);
         sleepCover.setText("Record Timer is sleeping\nremote / MOVIE = record, other buttons = wake");
@@ -261,7 +265,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             camera = null;
         }
         sleepCover.setVisibility(View.VISIBLE);
+        surfaceView.setVisibility(View.GONE); // drop the preview surface; rebuilt on wake
         setSavingBattery(true);
+        setPanel(false);
         applyAutoPowerOff();
         Logger.log("standby: camera off, screen dark");
     }
@@ -270,17 +276,41 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("standby: waking up, record=" + record);
         standby = false;
         lastActivity = SystemClock.elapsedRealtime();
-        sleepCover.setVisibility(View.GONE);
+        setPanel(true);
         setSavingBattery(false);
+        sleepCover.setVisibility(View.GONE);
         openCamera();
-        startPreviewNow();
         applyAutoPowerOff();
         message = record ? "Woke up: recording" : "Woke up";
         refresh();
-        if (record) {
-            handler.postDelayed(new Runnable() {
-                public void run() { if (state == IDLE) startClip(); }
-            }, 400);
+        if (surfaceReady) {
+            // Surface still exists: start live view directly.
+            startPreviewNow();
+            if (record) recordSoon();
+        } else {
+            // Rebuild the surface; surfaceCreated starts live view, then records.
+            recordAfterSurface = record;
+            surfaceView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void recordSoon() {
+        handler.postDelayed(new Runnable() {
+            public void run() { if (state == IDLE) startClip(); }
+        }, 300);
+    }
+
+    /** Sony's monitor on/off (used by their own apps); may be unsupported on older bodies. */
+    private void setPanel(boolean on) {
+        if (displayManager == null) return;
+        if (on && !panelOff) return;
+        try {
+            displayManager.switchDisplayOutputTo(on ? DisplayManager.DEVICE_ID_SETTING_RELEASE
+                                                    : DisplayManager.DEVICE_ID_NONE);
+            panelOff = !on;
+            Logger.log("monitor " + (on ? "restored" : "switched off"));
+        } catch (Throwable t) {
+            Logger.error("monitor " + (on ? "on" : "off"), t);
         }
     }
 
@@ -329,7 +359,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }, 5000);
         surfaceHolder.removeCallback(this);
         standby = false;
+        recordAfterSurface = false;
+        setPanel(true);
         setSavingBattery(false);
+        surfaceView.setVisibility(View.VISIBLE);
         if (displayManager != null) {
             try { displayManager.finish(); } catch (Throwable ignored) { }
             displayManager = null;
@@ -398,6 +431,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         refresh();
         Logger.log("screen text set: " + statusView.getText());
+        if (recordAfterSurface) {
+            recordAfterSurface = false;
+            recordSoon();
+        }
         // v0.3: the recorder is NOT set up here any more. It is set up when
         // a clip is triggered, to test whether preparing it blanks the screen.
         if (recordWhenReady) {
