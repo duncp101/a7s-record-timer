@@ -85,6 +85,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private SurfaceView surfaceView;
     private volatile boolean recordAfterSurface;
     private boolean panelOff;
+    private long sleepStartedAt;
+    private int sleepStartPct = -1, sleepStartMv = -1;
     private int[] triggers;
 
     // ---- camera -----------------------------------------------------------
@@ -125,7 +127,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
-        Logger.log("==== Record Timer 0.9 start, " + android.os.Build.MODEL);
+        Logger.log("==== Record Timer 1.0 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -197,15 +199,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         surfaceHolder.addCallback(this);
         try { applyAutoPowerOff(); } catch (Throwable t) { Logger.error("auto power off", t); }
         refresh();
-        handler.removeCallbacks(heartbeat);
-        handler.postDelayed(heartbeat, 3000);
-        ui.removeCallbacks(uiHeartbeat);
-        ui.postDelayed(uiHeartbeat, 4500);
-        ui.removeCallbacks(idleCheck);
-        ui.postDelayed(idleCheck, 1000);
         logBattery("app opened");
-        ui.removeCallbacks(batteryLog);
-        ui.postDelayed(batteryLog, 60000);
+        startTimers();
     }
 
     // ======================================================================
@@ -214,6 +209,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private final Runnable batteryLog = new Runnable() {
         public void run() {
+            if (standby) return;
             logBattery("every minute");
             ui.postDelayed(this, 60000);
         }
@@ -222,6 +218,69 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private String powerState() {
         if (state == RECORDING || state == STARTING) return "RECORDING";
         return standby ? "ASLEEP" : "AWAKE";
+    }
+
+    /** {percent, millivolts}; -1 where unknown. */
+    private int[] readBattery() {
+        int[] r = { -1, -1 };
+        try {
+            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (b != null) {
+                int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (scale > 0 && level >= 0) r[0] = level * 100 / scale;
+                r[1] = b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+            }
+        } catch (Throwable t) {
+            Logger.error("battery read", t);
+        }
+        return r;
+    }
+
+    private void stopTimers() {
+        handler.removeCallbacks(heartbeat);
+        ui.removeCallbacks(uiHeartbeat);
+        ui.removeCallbacks(idleCheck);
+        ui.removeCallbacks(batteryLog);
+    }
+
+    private void startTimers() {
+        stopTimers();
+        handler.postDelayed(heartbeat, 3000);
+        ui.postDelayed(uiHeartbeat, 4500);
+        ui.postDelayed(idleCheck, 1000);
+        ui.postDelayed(batteryLog, 60000);
+    }
+
+    /** Called on waking (or closing while asleep): how much battery the sleep used. */
+    private void sleepReport() {
+        if (sleepStartedAt == 0) return;
+        long ms = SystemClock.elapsedRealtime() - sleepStartedAt;
+        sleepStartedAt = 0;
+        int[] now = readBattery();
+        double hours = ms / 3600000.0;
+        StringBuilder r = new StringBuilder("SLEEP REPORT: asleep ").append(fmt(ms / 1000));
+        String screen = "Slept " + fmt(ms / 1000);
+        if (sleepStartPct >= 0 && now[0] >= 0) {
+            int used = sleepStartPct - now[0];
+            r.append(", battery ").append(sleepStartPct).append("% -> ").append(now[0])
+             .append("% (used ").append(used).append("%)");
+            screen += ", used " + used + "%";
+            if (hours >= 0.25 && used > 0) {
+                double perHour = used / hours;
+                r.append(String.format(", about %.1f%%/hour, a full battery would last about %.0f hours asleep",
+                        perHour, 100.0 / perHour));
+                screen += String.format(" (%.1f%%/h)", perHour);
+            } else if (hours < 0.25) {
+                r.append(" (too short to estimate a rate - sleep 15 min or more)");
+            }
+        }
+        if (sleepStartMv > 0 && now[1] > 0) {
+            r.append(", voltage ").append(sleepStartMv).append(" -> ").append(now[1])
+             .append("mV (").append(now[1] - sleepStartMv).append("mV)");
+        }
+        Logger.log(r.toString());
+        message = screen;
     }
 
     private void logBattery(String why) {
@@ -292,6 +351,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             if (after > 0 && !standby && state == IDLE && !learning
                     && SystemClock.elapsedRealtime() - lastActivity >= after * 1000L) {
                 enterStandby();
+                return; // timers stay off while asleep
             }
             ui.postDelayed(this, 1000);
         }
@@ -311,13 +371,19 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         setSavingBattery(true);
         setPanel(false);
         applyAutoPowerOff();
-        Logger.log("standby: camera off, screen dark");
         logBattery("went to sleep");
+        int[] b = readBattery();
+        sleepStartPct = b[0];
+        sleepStartMv = b[1];
+        sleepStartedAt = SystemClock.elapsedRealtime();
+        stopTimers();
+        Logger.log("standby: camera off, screen dark, all timers stopped");
     }
 
     private void exitStandby(boolean record) {
         Logger.log("standby: waking up, record=" + record);
-        logBattery("waking up");
+        sleepReport();
+        startTimers();
         standby = false;
         lastActivity = SystemClock.elapsedRealtime();
         setPanel(true);
@@ -325,7 +391,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         sleepCover.setVisibility(View.GONE);
         openCamera();
         applyAutoPowerOff();
-        message = record ? "Woke up: recording" : "Woke up";
+        if (message.length() == 0 || !message.startsWith("Slept")) {
+            message = record ? "Woke up: recording" : "Woke up";
+        }
         refresh();
         if (surfaceReady) {
             // Surface still exists: start live view directly.
@@ -387,6 +455,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onPause() {
         super.onPause();
         Logger.log("onPause");
+        if (standby) sleepReport();
         logBattery("app closing");
         ui.removeCallbacksAndMessages(null);
         handler.removeCallbacksAndMessages(null);
@@ -492,6 +561,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private final Runnable uiHeartbeat = new Runnable() {
         public void run() {
+            if (standby) return;
             Logger.log("ui alive");
             ui.postDelayed(this, 6000);
         }
@@ -499,6 +569,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private final Runnable heartbeat = new Runnable() {
         public void run() {
+            if (standby) return;
             Logger.log("alive: state=" + state + " recorderReady=" + recorderReady
                     + " menu=" + menuVisible + " msg=" + message);
             handler.postDelayed(this, 3000);
