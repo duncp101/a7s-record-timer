@@ -97,6 +97,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashLogger();
+        Logger.log("==== Record Timer 0.2 start, " + android.os.Build.MODEL);
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
 
@@ -133,8 +135,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     @Override
     protected void onResume() {
         super.onResume();
+        Logger.log("onResume");
         setColorDepth(true);
-        notifyAppInfo();
+        try { notifyAppInfo(); } catch (Throwable t) { Logger.error("notifyAppInfo", t); }
 
         // If we were open when the camera went to sleep, this resume is the
         // camera waking up again (the user exits with the trash button,
@@ -144,25 +147,54 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         recordWhenReady = wokeUp && allowSleep && recordOnWake;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
 
+        camera = null;
         try {
+            Logger.log("step 1: open camera in movie mode");
             CameraEx.OpenOptions opts = new CameraEx.OpenOptions();
             opts.setRecordingMode(1); // 1 = movie
             camera = CameraEx.open(0, opts);
-        } catch (Exception e) {
-            Log.e(TAG, "camera open failed", e);
-            message = "Could not open camera: " + e;
+            Logger.log("step 1: ok");
+        } catch (Throwable t) {
+            Logger.error("open camera (movie mode)", t);
+            message = "Open (movie) failed: " + Logger.brief(t);
+        }
+        if (camera == null) {
+            try {
+                Logger.log("step 1b: open camera with default options");
+                camera = CameraEx.open(0, null);
+                Logger.log("step 1b: ok");
+            } catch (Throwable t) {
+                Logger.error("open camera (default)", t);
+                message = "Could not open camera: " + Logger.brief(t);
+            }
         }
         surfaceHolder.addCallback(this);
-        applyAutoPowerOff();
+        try { applyAutoPowerOff(); } catch (Throwable t) { Logger.error("auto power off", t); }
         refresh();
+    }
+
+    private void installCrashLogger() {
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        if (previous instanceof CrashLogger) return;
+        Thread.setDefaultUncaughtExceptionHandler(new CrashLogger(previous));
+    }
+
+    private static class CrashLogger implements Thread.UncaughtExceptionHandler {
+        private final Thread.UncaughtExceptionHandler previous;
+        CrashLogger(Thread.UncaughtExceptionHandler previous) { this.previous = previous; }
+        public void uncaughtException(Thread th, Throwable e) {
+            Logger.error("CRASH in thread " + th.getName(), e);
+            if (previous != null) previous.uncaughtException(th, e);
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        handler.removeCallbacks(ticker);
-        if (state == RECORDING || state == STARTING) {
-            try { recorder.stop(); } catch (Exception e) { Log.w(TAG, "stop on pause", e); }
+        Logger.log("onPause");
+        handler.removeCallbacksAndMessages(null);
+        if ((state == RECORDING || state == STARTING) && recorder != null) {
+            try { recorder.stop(); } catch (Throwable t) { Logger.error("stop on pause", t); }
             // Let the camera finish writing the clip before the recorder goes.
             try { Thread.sleep(1500); } catch (InterruptedException ignored) { }
         }
@@ -170,11 +202,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         surfaceHolder.removeCallback(this);
         releaseRecorder();
         if (camera != null) {
-            try { camera.getNormalCamera().stopPreview(); } catch (Exception ignored) { }
-            camera.release();
+            try { camera.getNormalCamera().stopPreview(); } catch (Throwable ignored) { }
+            try { camera.release(); } catch (Throwable t) { Logger.error("camera release", t); }
             camera = null;
         }
-        setAutoPowerOffMode(true);
+        try { setAutoPowerOffMode(true); } catch (Throwable ignored) { }
         setColorDepth(false);
     }
 
@@ -189,17 +221,24 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        if (camera == null) return;
+        Logger.log("surfaceCreated, camera=" + (camera != null));
+        if (camera == null) { refresh(); return; }
         try {
+            Logger.log("step 2: start live view");
             Camera cam = camera.getNormalCamera();
             cam.setPreviewDisplay(holder);
             cam.startPreview();
-        } catch (Exception e) {
-            Log.e(TAG, "preview failed", e);
-            message = "Preview error: " + e;
+            Logger.log("step 2: ok");
+        } catch (Throwable t) {
+            Logger.error("start live view", t);
+            message = "Live view failed: " + Logger.brief(t);
         }
-        setupRecorder();
         refresh();
+        // Set the recorder up a moment later, so a recorder problem can't
+        // take live view down with it.
+        handler.postDelayed(new Runnable() {
+            public void run() { setupRecorder(); refresh(); }
+        }, 700);
     }
 
     @Override
@@ -210,21 +249,33 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void setupRecorder() {
         releaseRecorder();
+        if (camera == null) return;
+        String step = "start";
         try {
+            Logger.log("step 3: set up video recorder");
+            step = "getExternalMediaIds";
             String[] media = AvindexStore.getExternalMediaIds();
             if (media == null || media.length == 0) {
+                Logger.log("step 3: no memory card media id");
                 message = "No memory card";
                 return;
             }
+            Logger.log("step 3: media id " + media[0]);
+            step = "new MediaRecorder";
             recorder = new MediaRecorder();
+            step = "setVideoSource";
             recorder.setVideoSource(1); // camera
+            step = "setOutputMedia";
             recorder.setOutputMedia(media[0]);
+            step = "setCamera";
             recorder.setCamera(camera);
+            step = "setListeners";
             recorder.setOnRecordListener(recordListener);
             recorder.setOnErrorListener(errorListener);
+            step = "prepare";
             recorder.prepare();
             recorderReady = true;
-            Log.i(TAG, "recorder ready");
+            Logger.log("step 3: ok, recorder ready");
             if (recordWhenReady) {
                 recordWhenReady = false;
                 // Give the sensor a moment to settle after wake-up.
@@ -232,9 +283,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                     public void run() { if (state == IDLE) startClip(); }
                 }, 800);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "recorder setup failed", e);
-            message = "Video not available: " + e;
+        } catch (Throwable t) {
+            Logger.error("recorder setup at " + step, t);
+            message = "Recorder failed at " + step + ": " + Logger.brief(t);
             recorderReady = false;
         }
     }
@@ -242,7 +293,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void releaseRecorder() {
         recorderReady = false;
         if (recorder != null) {
-            try { recorder.release(); } catch (Exception ignored) { }
+            try { recorder.release(); } catch (Throwable ignored) { }
             recorder = null;
         }
     }
@@ -259,7 +310,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private final MediaRecorder.OnErrorListener errorListener = new MediaRecorder.OnErrorListener() {
         public void onError(final int what, MediaRecorder mr) {
             handler.post(new Runnable() { public void run() {
-                Log.e(TAG, "recorder error " + what);
+                Logger.log("recorder error " + what);
                 message = "Recording error " + what;
                 handler.removeCallbacks(ticker);
                 state = IDLE;
@@ -294,6 +345,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void startClip() {
+        Logger.log("startClip, ready=" + recorderReady);
         if (!recorderReady) {
             if (camera != null) setupRecorder();
             if (!recorderReady) { refresh(); return; }
@@ -303,14 +355,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         setAutoPowerOffMode(false);
         try {
             recorder.start();
-        } catch (Exception first) {
-            Log.w(TAG, "start failed, re-preparing", first);
+        } catch (Throwable first) {
+            Logger.error("start failed, re-preparing", first);
             setupRecorder();
             try {
                 recorder.start();
-            } catch (Exception e) {
-                Log.e(TAG, "start failed", e);
-                message = "Could not start: " + e;
+            } catch (Throwable e) {
+                Logger.error("start failed", e);
+                message = "Could not start: " + Logger.brief(e);
                 state = IDLE;
                 applyAutoPowerOff();
                 refresh();
@@ -325,6 +377,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void onRecStarted(boolean ok) {
+        Logger.log("onRecStarted ok=" + ok + " state=" + state);
         if (state != STARTING) return;
         if (!ok) {
             message = "Camera refused to record (card full / wrong mode?)";
@@ -341,13 +394,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void stopClip() {
+        Logger.log("stopClip state=" + state);
         if (state != RECORDING && state != STARTING) return;
         state = STOPPING;
         handler.removeCallbacks(ticker);
         try {
             recorder.stop();
-        } catch (Exception e) {
-            Log.w(TAG, "stop failed", e);
+        } catch (Throwable e) {
+            Logger.error("stop failed", e);
         }
         handler.postDelayed(new Runnable() {
             public void run() { if (state == STOPPING) onRecStopped(); }
@@ -356,6 +410,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void onRecStopped() {
+        Logger.log("onRecStopped state=" + state);
         boolean cameraStoppedItself = (state == RECORDING);
         handler.removeCallbacks(ticker);
         state = IDLE;
@@ -440,7 +495,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 break;
             default:
                 // Log unknown keys so remote codes can be found in the log.
-                Log.i(TAG, "key scancode " + sc);
+                Logger.log("key scancode " + sc);
                 return super.onKeyDown(keyCode, event);
         }
         refresh();
