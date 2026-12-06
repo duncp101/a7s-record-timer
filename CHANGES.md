@@ -1,5 +1,9 @@
 # Changes
 
+## Wildeye 0.8
+
+- **Sleep After** (new main-menu row under Start Camera Trap): how long the camera trap counts down before sleeping: 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 5 or 10 min. Default 30 s; remembered. Changing it restarts the countdown. The countdown in the corner and the Start Camera Trap line show the chosen time.
+
 ## Wildeye 0.7
 
 - **No clip when you open Wildeye yourself.** Wildeye only records straight away when the camera has just been switched on (Android up less than 40 s) or woken with Wildeye left open. Opening it from the app menu just shows READY. The log line `start type:` records which it decided and what Sony's launch looked like, so this can be refined.

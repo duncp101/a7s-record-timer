@@ -63,7 +63,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ---- settings ---------------------------------------------------------
     private static final int[] LENGTHS = {
             5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1790 };
-    private static final int[] SLEEP_AFTER = { 0, 30 }; // camera trap off / on: always 30 s
+    private static final int[] SLEEP_AFTER = { 0, 30 }; // (pre-0.8) camera trap off / on
+    /** 0.8: choosable countdown before the camera trap sleeps. */
+    private static final int[] SLEEP_TIMES = { 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600 };
+    private int sleepTimeIndex = 3; // 30 s
     private static final String[] RETRIGGER = { "Stop early", "Extend clip", "Ignore" };
     private static final int RT_STOP = 0, RT_EXTEND = 1, RT_IGNORE = 2;
 
@@ -74,7 +77,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             ScalarInput.ISV_KEY_S2 };         // full press (camera or cable release)
 
     // Main menu
-    private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2, ROW_ADVANCED = 3, ROWS = 4;
+    private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2, ROW_SLEEPTIME = 3, ROW_ADVANCED = 4, ROWS = 5;
     // Advanced menu
     private static final int A_WIN1 = 0, A_WIN2 = 1, A_DATE = 2, A_DELAY = 3,
             A_WAKE = 4, A_LEARN = 5, A_RESET = 6, A_BACK = 7, A_ROWS = 8;
@@ -771,7 +774,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private final Runnable idleCheck = new Runnable() {
         public void run() {
-            int after = SLEEP_AFTER[sleepIndex];
+            int after = sleepSecs();
             if (after > 0 && !standby && state == IDLE && !learning
                     && SystemClock.elapsedRealtime() - lastActivity >= after * 1000L) {
                 enterStandby();
@@ -784,7 +787,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     };
 
     private void enterStandby() {
-        Logger.log("standby: going to sleep after " + SLEEP_AFTER[sleepIndex] + "s idle");
+        Logger.log("standby: going to sleep after " + sleepSecs() + "s idle");
         standby = true;
         runOnWorkerAndWait(new Runnable() { public void run() { releaseRecorder(); } }, 3000);
         if (camera != null) {
@@ -1418,6 +1421,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 // Extend Trigger: on = extend the clip, off = ignore
                 retrigger = (retrigger == RT_EXTEND) ? RT_IGNORE : RT_EXTEND;
                 break;
+            case ROW_SLEEPTIME:
+                sleepTimeIndex = clamp(sleepTimeIndex + dir, 0, SLEEP_TIMES.length - 1);
+                lastActivity = SystemClock.elapsedRealtime(); // restart the countdown
+                break;
             case ROW_SLEEP:
                 // Start Camera Trap: on (sleep after 30 s) / off (stay awake)
                 sleepIndex = sleepIndex > 0 ? 0 : 1;
@@ -1575,9 +1582,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             countdownView.setText("CAMERA TRAP\nrecording");
             return;
         }
-        long left = SLEEP_AFTER[sleepIndex] - (SystemClock.elapsedRealtime() - lastActivity) / 1000;
+        long left = sleepSecs() - (SystemClock.elapsedRealtime() - lastActivity) / 1000;
         if (left < 0) left = 0;
-        countdownView.setText("CAMERA TRAP\nsleep in " + left + "s");
+        countdownView.setText("CAMERA TRAP\nsleep in " + fmt(left));
     }
 
     private String shownMessage = "";
@@ -1639,7 +1646,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             line(m, row == ROW_RETRIGGER, "Extend Trigger",
                     retrigger == RT_EXTEND ? "ON (extend clip)" : "OFF (ignore)");
             line(m, row == ROW_SLEEP, "Start Camera Trap",
-                    allowSleep ? "ON (sleep after 30s)" : "OFF (stay awake)");
+                    allowSleep ? "ON (sleep after " + fmt(SLEEP_TIMES[sleepTimeIndex]) + ")" : "OFF (stay awake)");
+            line(m, row == ROW_SLEEPTIME, "Sleep After", fmt(SLEEP_TIMES[sleepTimeIndex]));
             line(m, row == ROW_ADVANCED, "Advanced", "▶");
             m.append("▲▼ choose  ◀▶ change  MENU hide  ␡ exit");
         } else if (editing != ED_NONE) {
@@ -1718,6 +1726,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 : prefs.getInt("sleepAfter", prefs.getBoolean("allowSleep", false) ? 1 : 0) > 0;
         sleepIndex = trap ? 1 : 0;
         allowSleep = trap;
+        sleepTimeIndex = clamp(prefs.getInt("sleepTime", 3), 0, SLEEP_TIMES.length - 1);
         recordOnWake = prefs.getBoolean("recordOnWake", true);
         for (int i = 0; i < 2; i++) {
             winOn[i] = prefs.getBoolean("winOn" + i, false);
@@ -1737,7 +1746,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         StringBuilder k = new StringBuilder();
         for (int i = 0; i < triggers.length; i++) k.append(i > 0 ? "," : "").append(triggers[i]);
         Logger.log("settings " + why + ": length=" + LENGTHS[lengthIndex] + "s retrigger=" + RETRIGGER[retrigger]
- + " cameraTrap=" + allowSleep
+ + " cameraTrap=" + allowSleep + " sleepAfter=" + SLEEP_TIMES[sleepTimeIndex] + "s"
  + " win1=" + (winOn[0] ? hhmm(winStart[0]) + "-" + hhmm(winEnd[0]) : "off")
  + " win2=" + (winOn[1] ? hhmm(winStart[1]) + "-" + hhmm(winEnd[1]) : "off")
  + " dateTrigger=" + (dateOn ? fmtDate(dateTime) : "off")
@@ -1756,6 +1765,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
              .putInt("retrigger", retrigger)
              .putBoolean("allowSleep", allowSleep)
              .putBoolean("trap", allowSleep)
+             .putInt("sleepTime", sleepTimeIndex)
              .putBoolean("recordOnWake", recordOnWake)
              .putBoolean("winOn0", winOn[0]).putInt("winStart0", winStart[0]).putInt("winEnd0", winEnd[0])
              .putBoolean("winOn1", winOn[1]).putInt("winStart1", winStart[1]).putInt("winEnd1", winEnd[1])
@@ -1791,6 +1801,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ======================================================================
     // Camera system hooks (as used by BetterManual / PMCADemo)
     // ======================================================================
+
+    /** Seconds of idle before the camera trap sleeps; 0 = camera trap off. */
+    private int sleepSecs() {
+        return allowSleep ? SLEEP_TIMES[sleepTimeIndex] : 0;
+    }
 
     private void applyAutoPowerOff() {
         // 0.7: with Camera Trap ON, Sony's own power save is allowed whenever
