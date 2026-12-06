@@ -1,5 +1,15 @@
 # Changes
 
+## Wildeye 1.2
+
+- **Date trigger works from Sony's power save (to be tested).** Two Android alarms go to a receiver registered in the app's manifest, so they're delivered even when Wildeye isn't running:
+  1. **Wake**, 1 minute before the date trigger: wakes the camera and opens Wildeye (no clip). Wildeye then stays awake until the date trigger.
+  2. **Record**, at the date trigger time: starts the clip.
+  While Wildeye is open (Wildeye's own sleep included), an in-app timer is a backup for the record alarm; whichever comes first fires the clip once.
+- The alarms are no longer cancelled when Wildeye is paused (that's what Sony's power save does); only exiting with the trash button or turning the date trigger off cancels them.
+- Sony's power save is allowed again while a date trigger waits, except in the last 2.5 minutes before it.
+- Log lines: `date trigger alarms set: wake ..., record ...`, `DATE ALARM received: wake/fire`, `opened by date trigger alarm`, `DATE TRIGGER fired`.
+
 ## Wildeye 1.1
 
 - **Date trigger and Sony's power save:** the 6 Dec test showed the date trigger can't fire while the camera is in Sony's power save (set for 15:40, Sony sleep from 15:33, nothing happened), because Wildeye isn't running then. While a date trigger is waiting, Wildeye now keeps Sony's power save off and uses its own sleep only; once the date trigger has fired, Sony's power save is allowed again. The info text says so.

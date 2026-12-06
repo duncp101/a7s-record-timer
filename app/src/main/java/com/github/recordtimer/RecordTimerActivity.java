@@ -93,7 +93,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private static final String[] INFO = {
         "Time Window: choose the times when a half-shutter / remote input can wake the camera and record. Outside the windows, triggers are ignored. Two windows per day.",
         "Time Window 2: a second filming window in the same day (e.g. dawn and dusk).",
-        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. While waiting, the camera uses Wildeye's sleep only (Sony power save stays off until the date trigger fires).",
+        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. It can wait in Sony's power save: an alarm wakes the camera 1 min before and a second one starts the clip.",
         "How long to wait after a clip before a half-shutter trigger can wake the camera and record again (1 min - 10 hours). Lets you capture a variety of activity across the day instead of using up all your battery and card space at once.",
         "If the camera itself powers down and is then woken: record a clip straight away, or just wait.",
         "Press ●, then press the remote / button you want to use as a trigger.",
@@ -181,7 +181,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private int edStart, edEnd;
     private Calendar edCal;
     private boolean dateReceiverRegistered;
-    private PendingIntent dateAlarm;
+    private PendingIntent dateAlarm;          // (pre-1.2, unused)
+    private PendingIntent dateWakeAlarm, dateFireAlarm;
+    /** 1.2: the Wildeye screen that is open right now, or null. */
+    static volatile RecordTimerActivity running;
+    /** How long before the date trigger the "wake" alarm goes off. */
+    private static final long DATE_WAKE_EARLY_MS = 60000;
+    /** Within this long before the date trigger, Wildeye stays awake. */
+    private static final long DATE_HOLD_MS = 150000;
     private long sleepStartUptime;
     private boolean battRegistered;
 
@@ -318,6 +325,16 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // camera then starts a clip (subject to windows/delay/date).
         boolean trapAsleep = prefs.getBoolean("trapAsleep", false);
         boolean wokeUp = trapAsleep;
+        // 1.2: opened by a date trigger alarm?
+        String dateStage = null;
+        try {
+            dateStage = getIntent() == null ? null : getIntent().getStringExtra(DateAlarmReceiver.EXTRA_STAGE);
+            if (dateStage != null) getIntent().removeExtra(DateAlarmReceiver.EXTRA_STAGE);
+        } catch (Throwable ignored) { }
+        if (dateStage != null) {
+            wokeUp = false; // the date trigger decides, not the wake-up
+            Logger.log("opened by date trigger alarm: " + dateStage);
+        }
         try {
             Intent in = getIntent();
             Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " trapAsleep=" + trapAsleep + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
@@ -329,6 +346,18 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         prefs.edit().putBoolean("open", true).putBoolean("trapAsleep", false).commit();
         recordWhenReady = wokeUp && allowSleep && recordOnWake && triggerBlockedReason() == null;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
+        if (dateStage != null) {
+            boolean due = dateOn && CameraClock.now() >= dateTime - 2000;
+            if (DateAlarmReceiver.STAGE_FIRE.equals(dateStage) || due) {
+                if (dateOn) {
+                    markDateFired();
+                    recordWhenReady = true;
+                    message = "Date trigger: starting clip";
+                }
+            } else {
+                message = "Woken for date trigger at " + CameraClock.format("HH:mm", dateTime);
+            }
+        }
 
         standby = false;
         sleepCover.setVisibility(View.GONE);
@@ -356,6 +385,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             dateReceiverRegistered = true;
         } catch (Throwable t) { Logger.error("date receiver", t); }
         scheduleDateAlarm();
+        running = this; // 1.2
         logBattery("app opened");
         Logger.log("clock now " + fmtDate(CameraClock.now()) + (CameraClock.isSynced() ? "" : " (CAMERA CLOCK NOT READ - set date/time in the camera menu)"));
         PowerDiag.logSystemInfo();
@@ -561,10 +591,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                 pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wildeye-date").acquire(120000);
             } catch (Throwable t) { Logger.error("wake lock", t); }
-            Logger.log("DATE TRIGGER fired at " + fmtDate(CameraClock.now())
-                    + " (set for " + fmtDate(dateTime) + ")");
-            dateOn = false;
-            saveSettings();
+            if (!dateOn) return;
+            markDateFired();
             if (standby) {
                 exitStandby(true);
             } else {
@@ -577,16 +605,26 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void scheduleDateAlarm() {
         try {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-            if (dateAlarm == null) {
-                dateAlarm = PendingIntent.getBroadcast(this, 0, new Intent(DATE_TRIGGER_ACTION), 0);
-            }
-            am.cancel(dateAlarm);
+            makeDateAlarms();
+            am.cancel(dateWakeAlarm);
+            am.cancel(dateFireAlarm);
+            ui.removeCallbacks(dateBackup);
             if (dateOn && dateTime > CameraClock.now()) {
                 // 0.5: timed on the elapsed clock, which runs through sleep and does
                 // not depend on Android's (unset) wall clock.
+                // 1.2: two alarms to Wildeye's manifest receiver, so they work
+                // even in Sony's power save: "wake" 1 min early (opens Wildeye,
+                // no clip), then "fire" at the time (starts the clip).
                 long wait = dateTime - CameraClock.now();
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + wait, dateAlarm);
-                Logger.log("date trigger alarm set for " + fmtDate(dateTime));
+                long nowEl = SystemClock.elapsedRealtime();
+                if (wait > DATE_WAKE_EARLY_MS + 5000) {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, nowEl + wait - DATE_WAKE_EARLY_MS, dateWakeAlarm);
+                }
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, nowEl + wait, dateFireAlarm);
+                // Backup while Wildeye is open (Wildeye's own sleep included).
+                ui.postDelayed(dateBackup, wait);
+                Logger.log("date trigger alarms set: wake " + fmtDate(dateTime - DATE_WAKE_EARLY_MS)
+                        + ", record " + fmtDate(dateTime));
             } else if (dateOn) {
                 Logger.log("date trigger time has passed (" + fmtDate(dateTime) + "), turned off");
                 dateOn = false;
@@ -599,8 +637,64 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void cancelDateAlarm() {
         try {
-            if (dateAlarm != null) ((AlarmManager) getSystemService(Context.ALARM_SERVICE)).cancel(dateAlarm);
+            makeDateAlarms();
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            am.cancel(dateWakeAlarm);
+            am.cancel(dateFireAlarm);
+            ui.removeCallbacks(dateBackup);
         } catch (Throwable ignored) { }
+    }
+
+    private void makeDateAlarms() {
+        if (dateWakeAlarm == null) {
+            Intent w = new Intent(this, DateAlarmReceiver.class);
+            w.putExtra(DateAlarmReceiver.EXTRA_STAGE, DateAlarmReceiver.STAGE_WAKE);
+            dateWakeAlarm = PendingIntent.getBroadcast(this, 1, w, PendingIntent.FLAG_UPDATE_CURRENT);
+            Intent f = new Intent(this, DateAlarmReceiver.class);
+            f.putExtra(DateAlarmReceiver.EXTRA_STAGE, DateAlarmReceiver.STAGE_FIRE);
+            dateFireAlarm = PendingIntent.getBroadcast(this, 2, f, PendingIntent.FLAG_UPDATE_CURRENT);
+        }
+    }
+
+    private final Runnable dateBackup = new Runnable() {
+        public void run() { onDateAlarm(DateAlarmReceiver.STAGE_FIRE); }
+    };
+
+    private void markDateFired() {
+        Logger.log("DATE TRIGGER fired at " + fmtDate(CameraClock.now()) + " (set for " + fmtDate(dateTime) + ")");
+        dateOn = false;
+        saveSettings();
+        cancelDateAlarm();
+    }
+
+    /** 1.2: a date alarm arrived while Wildeye is open. Called from the receiver. */
+    void onDateAlarm(final String stage) {
+        ui.post(new Runnable() {
+            public void run() {
+                if (!dateOn) return; // already fired
+                CameraClock.sync();
+                lastActivity = SystemClock.elapsedRealtime();
+                if (DateAlarmReceiver.STAGE_WAKE.equals(stage)) {
+                    Logger.log("date trigger: waking up, clip at " + CameraClock.format("HH:mm", dateTime));
+                    message = "Date trigger at " + CameraClock.format("HH:mm", dateTime);
+                    if (standby) exitStandby(false);
+                    applyAutoPowerOff();
+                    refresh();
+                    return;
+                }
+                markDateFired();
+                if (standby) {
+                    exitStandby(true);
+                } else {
+                    handler.post(new Runnable() { public void run() { if (state == IDLE) startClip(); } });
+                }
+            }
+        });
+    }
+
+    /** True in the last couple of minutes before a date trigger: stay awake. */
+    private boolean dateDueSoon() {
+        return dateOn && dateTime - CameraClock.now() < DATE_HOLD_MS;
     }
 
     // ======================================================================
@@ -788,7 +882,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private final Runnable idleCheck = new Runnable() {
         public void run() {
             int after = sleepSecs();
-            if (after > 0 && !standby && state == IDLE && !learning
+            if (after > 0 && !standby && state == IDLE && !learning && !dateDueSoon()
                     && SystemClock.elapsedRealtime() - lastActivity >= after * 1000L) {
                 enterStandby();
                 return; // timers stay off while asleep
@@ -914,13 +1008,23 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent); // 1.2: so onResume sees a date trigger alarm
+    }
+
+    @Override
     protected void onPause() {
+        running = null;
+        ui.removeCallbacks(dateBackup);
         super.onPause();
         Logger.log("onPause");
         prefs.edit().putLong("pauseGap", SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()).commit();
         if (standby) { sleepReport(); PowerDiag.afterSleep(); }
         logBattery("app closing");
-        cancelDateAlarm();
+        // 1.2: the date trigger alarms are NOT cancelled here, so they still
+        // go off while the camera is in Sony's power save. Only exiting with
+        // the trash button (or turning the date trigger off) cancels them.
         if (dateReceiverRegistered) {
             try { unregisterReceiver(dateReceiver); } catch (Throwable ignored) { }
             dateReceiverRegistered = false;
@@ -992,6 +1096,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void exitApp() {
+        cancelDateAlarm();
         prefs.edit().putBoolean("trapAsleep", false).commit();
         prefs.edit().putBoolean("open", false).commit();
         finish();
@@ -1836,7 +1941,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // Wildeye isn't running, so the alarm can't fire (seen 6 Dec: set for
         // 15:40, Sony sleep from 15:33, nothing happened). Wildeye's own
         // sleep keeps the alarm alive.
-        setAutoPowerOffMode(standby && state == IDLE && !dateOn);
+        // 1.2: Sony's power save is allowed while a date trigger waits (its
+        // alarms now wake the camera), except in the last minutes before it.
+        setAutoPowerOffMode(standby && state == IDLE && !dateDueSoon());
     }
 
     private void setAutoPowerOffMode(boolean enable) {

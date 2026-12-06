@@ -17,6 +17,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 1.2: date trigger alarms, delivered even when Wildeye isn't open -->
+        <receiver android:name="com.github.recordtimer.DateAlarmReceiver" android:exported="false"/>
     </application>
 
 </manifest>
