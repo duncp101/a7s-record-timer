@@ -1,5 +1,12 @@
 # Changes
 
+## Wildeye 0.6
+
+- **Extend Trigger and Delay Between Shots start OFF** every time Wildeye opens. Other settings are still remembered.
+- **No more "Not saved":** leaving a time editor with MENU now saves your changes, the same as ●. The help line says so.
+- **Live view error:** if live view doesn't start first time (the camera not quite ready), Wildeye tries again after 0.4 s before showing an error. Each attempt is in the log.
+- **Messages clear themselves** after about 8 seconds instead of staying on screen.
+
 ## Wildeye 0.5
 
 - **Real date and time.** Android's own clock on the camera isn't set (it showed 1970). Wildeye now reads the camera's own clock and time zone (Sony's TimeUtil, the one set in the camera menu), re-reading it on start, on every wake and when the date trigger fires. Used for the clock in the bottom bar, the editors, the time windows, the date trigger and the log timestamps. The session start line now includes the date.

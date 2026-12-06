@@ -712,14 +712,37 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void startPreviewNow() {
         if (camera == null || !surfaceReady) return;
+        startLiveView(surfaceHolder, true);
+    }
+
+    /**
+     * 0.6: start live view; if the camera isn't ready yet, try again once
+     * after 400 ms before showing an error. Returns true if it started now.
+     */
+    private boolean startLiveView(final SurfaceHolder holder, final boolean retry) {
         try {
             Camera cam = camera.getNormalCamera();
-            cam.setPreviewDisplay(surfaceHolder);
+            try { cam.stopPreview(); } catch (Throwable ignored) { }
+            cam.setPreviewDisplay(holder);
             cam.startPreview();
             Logger.log("live view started");
+            return true;
         } catch (Throwable t) {
-            Logger.error("start live view", t);
-            message = "Live view failed: " + Logger.brief(t);
+            Logger.error("start live view" + (retry ? " (will retry)" : " (retry)"), t);
+            if (retry) {
+                ui.postDelayed(new Runnable() {
+                    public void run() {
+                        if (camera != null && surfaceReady && !standby && startLiveView(holder, false)) {
+                            if (message.startsWith("Live view")) message = "";
+                            refresh();
+                        }
+                    }
+                }, 400);
+            } else {
+                message = "Live view failed: " + Logger.brief(t);
+                refresh();
+            }
+            return false;
         }
     }
 
@@ -944,16 +967,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         surfaceReady = true;
         Logger.log("surfaceCreated, camera=" + (camera != null));
         if (camera == null) { refresh(); return; }
-        try {
-            Logger.log("step 2: start live view");
-            Camera cam = camera.getNormalCamera();
-            cam.setPreviewDisplay(holder);
-            cam.startPreview();
-            Logger.log("step 2: ok");
-        } catch (Throwable t) {
-            Logger.error("start live view", t);
-            message = "Live view failed: " + Logger.brief(t);
-        }
+        Logger.log("step 2: start live view");
+        if (startLiveView(holder, true)) Logger.log("step 2: ok");
         refresh();
         Logger.log("screen text set: " + cornerView.getText());
         // 0.4: record at once if this wake-up was a trigger, otherwise arm
@@ -1392,7 +1407,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     // ======================================================================
-    // Time editors: ◀▶ move between fields, ▲▼ change, ● save, MENU cancel
+    // Time editors: ◀▶ move between fields, ▲▼ change, ● or MENU save
     // ======================================================================
 
     private void openEditor(int which) {
@@ -1427,8 +1442,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             case ScalarInput.ISV_KEY_ENTER: saveEditor(); break;
             case ScalarInput.ISV_KEY_MENU:
             case ScalarInput.ISV_KEY_SK1:
-                editing = ED_NONE;
-                message = "Not saved";
+                // 0.6: leaving the editor keeps your changes (no more "Not saved").
+                saveEditor();
                 break;
             default: break;
         }
@@ -1496,7 +1511,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
              .append(f(4, String.format("%02d", edEnd % 60)));
         }
         m.append("\n   Clock now: ").append(fmtDate(CameraClock.now()));
-        m.append("\n◀▶ field  ▲▼ change  ● save  MENU cancel");
+        m.append("\n◀▶ field  ▲▼ change  ● or MENU save");
         return m.toString();
     }
 
@@ -1539,8 +1554,15 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         countdownView.setText("CAMERA TRAP\nsleep in " + left + "s");
     }
 
+    private String shownMessage = "";
+    private long shownMessageAt;
+
     private void drawScreen() {
         refreshCountdown();
+        // 0.6: one-off messages clear themselves after 8 seconds.
+        long nowMs = SystemClock.elapsedRealtime();
+        if (!message.equals(shownMessage)) { shownMessage = message; shownMessageAt = nowMs; }
+        else if (message.length() > 0 && nowMs - shownMessageAt > 8000) { message = ""; shownMessage = ""; }
 
         StringBuilder info = new StringBuilder();
         appendInfo(info, shutterText);
@@ -1660,7 +1682,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void loadSettings() {
         lengthIndex = clamp(prefs.getInt("length", 6), 0, LENGTHS.length - 1); // 1m
         // Extend Trigger: only extend / ignore now ("stop early" removed)
-        retrigger = prefs.getInt("retrigger", RT_IGNORE) == RT_EXTEND ? RT_EXTEND : RT_IGNORE;
+        // 0.6: Extend Trigger always starts OFF when Wildeye opens.
+        retrigger = RT_IGNORE;
         // Start Camera Trap: on/off (older versions stored a sleep time)
         boolean trap = prefs.contains("trap") ? prefs.getBoolean("trap", false)
                 : prefs.getInt("sleepAfter", prefs.getBoolean("allowSleep", false) ? 1 : 0) > 0;
@@ -1674,7 +1697,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         dateOn = prefs.getBoolean("dateOn", false);
         dateTime = prefs.getLong("dateTime", 0);
-        delayIndex = clamp(prefs.getInt("delayIndex", 0), 0, DELAYS.length - 1);
+        // 0.6: Delay Between Shots always starts OFF when Wildeye opens.
+        delayIndex = 0;
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
         logSettings("loaded");
