@@ -1,5 +1,13 @@
 # Changes
 
+## Wildeye 1.0
+
+From the 6 Dec Sony power-save test (Remote Ctrl off, Sony power save 5 min):
+- **Record on wake from Sony's sleep.** When Wildeye's countdown finishes, the camera trap is "armed": if the camera then goes into Sony's power save (or is switched off) and comes back, Wildeye records straight away, whichever button woke it (still subject to time windows, delay and date trigger). Opening Wildeye yourself, or waking before the countdown finished, never records. In 0.9 the wake from Sony's sleep was a fresh start that Wildeye took for "opened by you".
+- **Sony's sleep always comes after Wildeye's, automatically.** Wildeye holds the camera awake until its own countdown has finished, then allows Sony's power save. So Sony's Power Save Start Time no longer has to be set longer than Wildeye's Sleep After: Sony's time simply starts counting once Wildeye is asleep.
+- Live view surface is restored when Wildeye resumes after Wildeye's own sleep.
+- `start type:` log line shows `trapAsleep=`.
+
 ## Wildeye 0.9
 
 - **Power switch off/on records again.** The 0.8 log showed Android on the A7S is never restarted by the power switch (uptime 10.6 h); the camera suspends it. So 0.7's "Android up less than 40 s" test never matched and switching the camera off and on no longer recorded. Wildeye now notes the clocks when it pauses; if the camera was switched off (or slept) before Wildeye comes back, and Wildeye had been left open, it records. Opening Wildeye yourself after exiting with the trash button still never records. The `start type:` line shows `cameraOffFor=`.

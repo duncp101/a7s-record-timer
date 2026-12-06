@@ -312,21 +312,27 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         long gapNow = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis();
         long offMs = gapNow - prefs.getLong("pauseGap", gapNow);
         boolean wasOff = offMs > 3000;
-        boolean wokeUp = leftOpen && (justPoweredOn || returning || wasOff);
+        // 1.0: record on start-up only if Wildeye's sleep countdown had
+        // finished (the camera trap was asleep) when the camera went into
+        // Sony's power save or was switched off. Any button that wakes the
+        // camera then starts a clip (subject to windows/delay/date).
+        boolean trapAsleep = prefs.getBoolean("trapAsleep", false);
+        boolean wokeUp = trapAsleep;
         try {
             Intent in = getIntent();
-            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
+            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " trapAsleep=" + trapAsleep + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
                     + " -> " + (wokeUp ? "camera woke/powered on: record" : "opened by you: no clip")
                     + " | intent " + (in == null ? "-" : in.getAction() + " flags=" + Integer.toHexString(in.getFlags())
                     + " extras=" + (in.getExtras() == null ? "-" : in.getExtras().keySet().toString())));
         } catch (Throwable t) { Logger.error("start type", t); }
         createdNow = false;
-        prefs.edit().putBoolean("open", true).commit();
+        prefs.edit().putBoolean("open", true).putBoolean("trapAsleep", false).commit();
         recordWhenReady = wokeUp && allowSleep && recordOnWake && triggerBlockedReason() == null;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
 
         standby = false;
         sleepCover.setVisibility(View.GONE);
+        surfaceView.setVisibility(View.VISIBLE); // 1.0: may still be hidden from Wildeye's sleep
         try { displayManager = new DisplayManager(); } catch (Throwable t) { Logger.error("display manager", t); }
         setSavingBattery(false);
         lastActivity = SystemClock.elapsedRealtime();
@@ -796,6 +802,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void enterStandby() {
         Logger.log("standby: going to sleep after " + sleepSecs() + "s idle");
         standby = true;
+        prefs.edit().putBoolean("trapAsleep", true).commit(); // 1.0: armed for record-on-wake
         runOnWorkerAndWait(new Runnable() { public void run() { releaseRecorder(); } }, 3000);
         if (camera != null) {
             try { camera.getNormalCamera().stopPreview(); } catch (Throwable ignored) { }
@@ -820,6 +827,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void exitStandby(boolean record) {
         Logger.log("standby: waking up, record=" + record);
+        prefs.edit().putBoolean("trapAsleep", false).commit();
         CameraClock.sync();
         sleepReport();
         PowerDiag.afterSleep();
@@ -984,6 +992,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void exitApp() {
+        prefs.edit().putBoolean("trapAsleep", false).commit();
         prefs.edit().putBoolean("open", false).commit();
         finish();
     }
@@ -1819,7 +1828,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // 0.7: with Camera Trap ON, Sony's own power save is allowed whenever
         // Wildeye is idle (awake or asleep), so a Sony power-save time shorter
         // than Wildeye's 30 s can take over. Never while recording.
-        setAutoPowerOffMode(allowSleep && state == IDLE);
+        // 1.0: Sony's power save is only allowed once Wildeye's own countdown
+        // has finished (camera trap asleep). Until then Wildeye holds the
+        // camera awake, so Sony's Power Save Start Time can be anything and
+        // Sony's sleep always comes after Wildeye's.
+        setAutoPowerOffMode(standby && state == IDLE);
     }
 
     private void setAutoPowerOffMode(boolean enable) {
