@@ -1,5 +1,21 @@
 # Changes
 
+## Wildeye 0.4
+
+Fixes from the 0.3 tests and the overnight log of 5-6 Dec 2026:
+- **A blocked trigger never wakes the camera.** A half-press sends two signals (516 half-press, 517 half-press held). While asleep, the whole shutter family (516, 517, 518) and every learned trigger now count as the trigger, so outside the time window, during the delay, or while waiting for the date trigger, the camera stays fully asleep (screen and sensor off). Key-ups never wake it. Other buttons (MENU, ●, arrows, dials) still wake the screen without recording.
+- **Delay Between Shots** is measured from the end of the last clip. Changing the delay after a clip now applies straight away (in 0.3 it only started from the next clip, which is why the test looked as if it did nothing). The delay is kept in memory, so it resets if Wildeye is closed.
+- **Starts with the menu hidden.** MENU shows it.
+- **Faster recording.** The recorder is kept ready while awake and re-armed straight after each clip (released only when the camera trap sleeps). The 600 ms "Preparing..." pause and the 300 ms wait after waking are gone. From sleep: open camera, live view, prepare and record in one go. If the camera isn't quite ready, it re-prepares and tries once more after 300 ms. 0.3 measured 2.1-2.6 s from trigger to recording when asleep.
+- **Camera settings:** the camera is opened with "inherit settings", so the session should use the camera's own mode, shutter, aperture and ISO. The settings are logged when the camera opens.
+- **Dials:** front dial = shutter, rear dial = aperture, any other wheel = ISO (camera in M mode). Locked while recording. Each turn is logged, so the log shows which dial is which.
+
+Overnight 0.3 results (8 h 25 min asleep):
+- The trap worked: a half-press after 8 h 25 min woke it and recorded.
+- **The processor never deep-slept** (0% of the night). Wildeye's sleep turns off the sensor and screen, but the processor stays fully awake.
+- **The battery percentage the camera reports to apps is not real** (fixed 100%, 4000 mV, 23.4 C; only 2 updates all night). Battery use has to be measured from Sony's own battery display before and after.
+- The date trigger was not switched on, so it's still untested.
+
 ## Wildeye 0.3
 
 New in **Advanced**, each with an info line that appears when the setting is highlighted:

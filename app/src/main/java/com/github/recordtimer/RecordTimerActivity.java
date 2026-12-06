@@ -9,6 +9,7 @@ import android.os.PowerManager;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.List;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
@@ -98,6 +99,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     };
 
     // Keys the menu uses, so they can never be learned as triggers.
+    /** Half-press (516), half-press held (517), full press (518). */
+    private static final int[] SHUTTER_KEYS = { 516, 517, 518 };
+
     private static final int[] NAV_KEYS = {
             ScalarInput.ISV_KEY_UP, ScalarInput.ISV_KEY_DOWN, ScalarInput.ISV_KEY_LEFT,
             ScalarInput.ISV_KEY_RIGHT, ScalarInput.ISV_KEY_ENTER, ScalarInput.ISV_KEY_MENU,
@@ -136,7 +140,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private volatile int state = IDLE;
     private volatile long stopAt;          // SystemClock.elapsedRealtime() ms
     private volatile long clipStartedAt;
-    private boolean menuVisible = true;
+    private boolean menuVisible = false; // 0.4: start with the menu hidden
     private boolean learning;
     private boolean recordWhenReady;
     private int row;
@@ -160,7 +164,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private volatile boolean dateOn;
     private volatile long dateTime;          // System.currentTimeMillis() target
     private int delayIndex;
-    private volatile long cooldownUntil;     // SystemClock.elapsedRealtime()
+    private volatile long cooldownUntil;     // unused since 0.4 (kept for old code paths)
+    // 0.4: end of the last clip (elapsedRealtime, counts through sleep).
+    // The delay between shots is measured from here, so changing the delay
+    // after a clip applies straight away.
+    private volatile long lastClipEnd;
+    private boolean firstStartRetry;
     private int editing = ED_NONE, editField;
     private boolean edOn;
     private int edStart, edEnd;
@@ -439,6 +448,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             Logger.log("step 1: open camera in movie mode");
             CameraEx.OpenOptions opts = new CameraEx.OpenOptions();
             opts.setRecordingMode(1); // 1 = movie
+            // 0.4: keep the camera's own shooting settings (mode, shutter,
+            // aperture, ISO) instead of a fresh session.
+            try { opts.setInheritSetting(true); }
+            catch (Throwable t) { Logger.error("inherit settings", t); }
             camera = CameraEx.open(0, opts);
             Logger.log("step 1: ok");
         } catch (Throwable t) {
@@ -466,7 +479,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         if (dateOn && dateTime > System.currentTimeMillis()) {
             return "waiting for date trigger (" + fmtDate(dateTime) + ")";
         }
-        long rest = cooldownUntil - SystemClock.elapsedRealtime();
+        long rest = lastClipEnd > 0 && DELAYS[delayIndex] > 0
+                ? lastClipEnd + DELAYS[delayIndex] * 1000L - SystemClock.elapsedRealtime() : 0;
         if (rest > 0) return "resting, next shot in " + fmtDelay((int) (rest / 1000) + 1);
         if (winOn[0] || winOn[1]) {
             Calendar c = Calendar.getInstance();
@@ -550,6 +564,81 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void setupCameraInfo() {
         if (camera == null) return;
+        readExposure();
+        Logger.log("camera settings: " + shutterText + " " + apertureText + " " + isoText + " EV " + evText);
+        setupExposureListeners();
+    }
+
+    // ======================================================================
+    // Dials (0.4): front = shutter, rear = aperture, other wheel = ISO
+    // ======================================================================
+
+    private boolean handleDial(int sc) {
+        int what, dir;
+        switch (sc) {
+            case ScalarInput.ISV_DIAL_1_CLOCKWISE: what = 0; dir = +1; break;
+            case ScalarInput.ISV_DIAL_1_COUNTERCW: what = 0; dir = -1; break;
+            case ScalarInput.ISV_DIAL_3_CLOCKWISE: what = 1; dir = +1; break;
+            case ScalarInput.ISV_DIAL_3_COUNTERCW: what = 1; dir = -1; break;
+            case ScalarInput.ISV_DIAL_2_CLOCKWISE:
+            case ScalarInput.ISV_DIAL_KURU_CLOCKWISE: what = 2; dir = +1; break;
+            case ScalarInput.ISV_DIAL_2_COUNTERCW:
+            case ScalarInput.ISV_DIAL_KURU_COUNTERCW: what = 2; dir = -1; break;
+            case ScalarInput.ISV_KEY_EV_COMPENSATION:
+                // The EV dial is read by the camera itself; just update the readout.
+                readExposure();
+                refresh();
+                return true;
+            default:
+                return false;
+        }
+        if (camera == null) return true;
+        if (state != IDLE) { message = "Settings locked while recording"; refresh(); return true; }
+        String name = what == 0 ? "shutter" : what == 1 ? "aperture" : "ISO";
+        try {
+            if (what == 0) {
+                // Turning clockwise = faster shutter, as on the camera.
+                if (dir > 0) camera.decrementShutterSpeed(); else camera.incrementShutterSpeed();
+            } else if (what == 1) {
+                if (dir > 0) camera.incrementAperture(); else camera.decrementAperture();
+            } else {
+                stepIso(dir);
+            }
+            message = "";
+        } catch (Throwable t) {
+            Logger.error("dial " + name, t);
+            message = "Can't change " + name + " in this mode (use M on the mode dial)";
+        }
+        readExposure();
+        Logger.log("dial " + sc + " -> " + name + " " + (dir > 0 ? "+" : "-") + " now "
+                + shutterText + " " + apertureText + " " + isoText);
+        refresh();
+        return true;
+    }
+
+    private void stepIso(int dir) {
+        Camera cam = camera.getNormalCamera();
+        Camera.Parameters p = cam.getParameters();
+        CameraEx.ParametersModifier m = camera.createParametersModifier(p);
+        List<?> list = m.getSupportedISOSensitivities();
+        if (list == null || list.isEmpty()) throw new RuntimeException("no ISO list");
+        int cur = m.getISOSensitivity();
+        int idx = 0;
+        for (int i = 0; i < list.size(); i++) {
+            if (toInt(list.get(i)) == cur) { idx = i; break; }
+        }
+        idx = clamp(idx + dir, 0, list.size() - 1);
+        m.setISOSensitivity(toInt(list.get(idx)));
+        cam.setParameters(p);
+    }
+
+    private static int toInt(Object o) {
+        if (o instanceof Integer) return (Integer) o;
+        try { return Integer.parseInt(String.valueOf(o)); } catch (Throwable t) { return -1; }
+    }
+
+    private void readExposure() {
+        if (camera == null) return;
         try {
             Camera.Parameters p = camera.getNormalCamera().getParameters();
             CameraEx.ParametersModifier m = camera.createParametersModifier(p);
@@ -572,6 +661,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         } catch (Throwable t) {
             Logger.error("read camera settings", t);
         }
+    }
+
+    private void setupExposureListeners() {
         try {
             camera.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
                 public void onShutterSpeedChange(CameraEx.ShutterSpeedInfo i, CameraEx c) {
@@ -682,7 +774,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         if (surfaceReady) {
             // Surface still exists: start live view directly.
             startPreviewNow();
-            if (record) recordSoon();
+            if (record) recordSoon(); else armRecorder();
         } else {
             // Rebuild the surface; surfaceCreated starts live view, then records.
             recordAfterSurface = record;
@@ -690,10 +782,23 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
     }
 
+    /** 0.4: record straight away (no 300 ms wait). */
     private void recordSoon() {
-        handler.postDelayed(new Runnable() {
+        handler.post(new Runnable() {
             public void run() { if (state == IDLE) startClip(); }
-        }, 300);
+        });
+    }
+
+    /** 0.4: get the recorder ready in the background so a trigger records at once. */
+    private void armRecorder() {
+        handler.post(new Runnable() {
+            public void run() {
+                if (state == IDLE && !recorderReady && camera != null && !standby) {
+                    setupRecorder();
+                    refresh();
+                }
+            }
+        });
     }
 
     /** Sony's monitor on/off (used by their own apps); may be unsupported on older bodies. */
@@ -838,17 +943,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         refresh();
         Logger.log("screen text set: " + cornerView.getText());
-        if (recordAfterSurface) {
+        // 0.4: record at once if this wake-up was a trigger, otherwise arm
+        // the recorder now so the next trigger records without "Preparing".
+        if (recordAfterSurface || recordWhenReady) {
             recordAfterSurface = false;
-            recordSoon();
-        }
-        // v0.3: the recorder is NOT set up here any more. It is set up when
-        // a clip is triggered, to test whether preparing it blanks the screen.
-        if (recordWhenReady) {
             recordWhenReady = false;
-            handler.postDelayed(new Runnable() {
-                public void run() { if (state == IDLE) startClip(); }
-            }, 800);
+            recordSoon();
+        } else {
+            armRecorder();
         }
     }
 
@@ -917,13 +1019,6 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             recorder.prepare();
             recorderReady = true;
             Logger.log("step 3: ok, recorder ready");
-            if (recordWhenReady) {
-                recordWhenReady = false;
-                // Give the sensor a moment to settle after wake-up.
-                handler.postDelayed(new Runnable() {
-                    public void run() { if (state == IDLE) startClip(); }
-                }, 800);
-            }
         } catch (Throwable t) {
             Logger.error("recorder setup at " + step, t);
             message = "Recorder failed at " + step + ": " + Logger.brief(t);
@@ -988,18 +1083,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void startClip() {
         Logger.log("startClip, ready=" + recorderReady);
         if (!recorderReady) {
+            // 0.4: prepare and start in one go (no "Preparing..." pause).
             if (camera != null) setupRecorder();
             if (!recorderReady) { refresh(); return; }
-            // First use: give the freshly prepared recorder a moment, then start.
-            state = STARTING;
-            message = "Preparing...";
-            refresh();
-            Logger.log("recorder prepared, screen refreshed");
-            handler.postDelayed(new Runnable() {
-                public void run() { state = IDLE; startClip(); }
-            }, 600);
-            return;
+            Logger.log("recorder prepared, starting at once");
         }
+        firstStartRetry = true;
         state = STARTING;
         message = "";
         setAutoPowerOffMode(false);
@@ -1029,6 +1118,31 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void onRecStarted(boolean ok) {
         Logger.log("onRecStarted ok=" + ok + " state=" + state);
         if (state != STARTING) return;
+        if (!ok && firstStartRetry) {
+            // 0.4: we no longer wait after preparing; if the camera wasn't
+            // quite ready, re-prepare and try once more.
+            firstStartRetry = false;
+            Logger.log("camera not ready to record, retrying once in 300 ms");
+            state = IDLE;
+            releaseRecorder();
+            handler.postDelayed(new Runnable() {
+                public void run() {
+                    if (state != IDLE) return;
+                    setupRecorder();
+                    if (!recorderReady) { refresh(); return; }
+                    state = STARTING;
+                    try { recorder.start(); }
+                    catch (Throwable e) {
+                        Logger.error("retry start failed", e);
+                        message = "Could not start: " + Logger.brief(e);
+                        state = IDLE;
+                        applyAutoPowerOff();
+                        refresh();
+                    }
+                }
+            }, 300);
+            return;
+        }
         if (!ok) {
             message = "Camera refused to record (card full / wrong mode?)";
             state = IDLE;
@@ -1061,20 +1175,21 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
 
     private void onRecStopped() {
         Logger.log("onRecStopped state=" + state);
-        if (DELAYS[delayIndex] > 0 && state != IDLE) {
-            cooldownUntil = SystemClock.elapsedRealtime() + DELAYS[delayIndex] * 1000L;
-            Logger.log("delay between shots: next trigger allowed in " + fmtDelay(DELAYS[delayIndex]));
+        if (state != IDLE) {
+            lastClipEnd = SystemClock.elapsedRealtime();
+            if (DELAYS[delayIndex] > 0) {
+                Logger.log("delay between shots: next trigger allowed in " + fmtDelay(DELAYS[delayIndex]));
+            }
         }
         lastActivity = SystemClock.elapsedRealtime();
         boolean cameraStoppedItself = (state == RECORDING);
         handler.removeCallbacks(ticker);
         state = IDLE;
         if (cameraStoppedItself) message = "Camera stopped the clip (limit, card or heat)";
-        if (allowSleep) {
-            // An armed recorder keeps the camera busy; let it go so it can sleep.
-            Logger.log("releasing recorder so the camera can sleep");
-            releaseRecorder();
-        }
+        // 0.4: re-arm straight away so the next trigger records at once.
+        // (Sleep closes the camera anyway, so an armed recorder no longer
+        // stops the camera trap from sleeping.)
+        setupRecorder();
         applyAutoPowerOff();
         refresh();
     }
@@ -1106,12 +1221,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 exitApp();
                 return true;
             }
-            if (contains(triggers, sc)) {
+            // 0.4: a half-press sends 516 then 517 (and a full press 518).
+            // All of them count as the trigger while asleep, so a blocked
+            // trigger can no longer wake the screen through its companion key.
+            if (contains(triggers, sc) || contains(SHUTTER_KEYS, sc)) {
                 String why = triggerBlockedReason();
                 if (why != null) {
-                    // Stay asleep: one log line, no wake-up.
-                    Logger.log("trigger " + sc + " ignored while asleep: " + why);
-                    return true;
+                    if (contains(triggers, sc)) Logger.log("trigger " + sc + " ignored while asleep: " + why);
+                    return true; // stay fully asleep
                 }
             }
             Logger.log("standby: woken by key " + sc);
@@ -1149,6 +1266,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             handler.post(new Runnable() { public void run() { onTrigger(); } });
             return true;
         }
+
+        if (handleDial(sc)) return true;
 
         switch (sc) {
             case ScalarInput.ISV_KEY_MENU:
@@ -1213,6 +1332,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         int sc = event.getScanCode();
+        if (standby) return true; // key-ups never wake anything
         if (contains(triggers, sc) || contains(NAV_KEYS, sc)) return true;
         return super.onKeyUp(keyCode, event);
     }
@@ -1222,7 +1342,6 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             if (advRow == A_WAKE) { recordOnWake = !recordOnWake; saveSettings(); }
             else if (advRow == A_DELAY) {
                 delayIndex = clamp(delayIndex + dir, 0, DELAYS.length - 1);
-                if (DELAYS[delayIndex] == 0) cooldownUntil = 0;
                 saveSettings();
             } else if (advRow == A_WIN1 || advRow == A_WIN2) {
                 int w = advRow == A_WIN1 ? 0 : 1;
@@ -1250,15 +1369,6 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 sleepIndex = sleepIndex > 0 ? 0 : 1;
                 allowSleep = sleepIndex > 0;
                 lastActivity = SystemClock.elapsedRealtime();
-                if (allowSleep) {
-                    handler.post(new Runnable() { public void run() {
-                        if (state == IDLE && recorderReady) {
-                            Logger.log("sleep allowed: releasing idle recorder");
-                            releaseRecorder();
-                            refresh();
-                        }
-                    } });
-                }
                 applyAutoPowerOff();
                 break;
             default:
