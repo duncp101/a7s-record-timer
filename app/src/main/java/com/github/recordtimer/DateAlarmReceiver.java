@@ -8,7 +8,7 @@ import android.os.PowerManager;
 /**
  * Date trigger alarms (1.2). Registered in the manifest so Android can
  * deliver them even when Wildeye isn't running (e.g. the camera is in Sony's
- * power save). Two alarms are set: "wake" one minute before the date trigger
+ * power save). Two alarms are set: "wake" 10 seconds before the date trigger
  * (wakes the camera and opens Wildeye, no clip) and "fire" at the date
  * trigger time (starts the clip).
  */

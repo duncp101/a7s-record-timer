@@ -93,7 +93,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private static final String[] INFO = {
         "Time Window: choose the times when a half-shutter / remote input can wake the camera and record. Outside the windows, triggers are ignored. Two windows per day.",
         "Time Window 2: a second filming window in the same day (e.g. dawn and dusk).",
-        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. It can wait in Sony's power save: an alarm wakes the camera 1 min before and a second one starts the clip.",
+        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. It can wait in Sony's power save: an alarm wakes the camera 10 s before and a second one starts the clip.",
         "How long to wait after a clip before a half-shutter trigger can wake the camera and record again (1 min - 10 hours). Lets you capture a variety of activity across the day instead of using up all your battery and card space at once.",
         "If the camera itself powers down and is then woken: record a clip straight away, or just wait.",
         "Press ●, then press the remote / button you want to use as a trigger.",
@@ -186,7 +186,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     /** 1.2: the Wildeye screen that is open right now, or null. */
     static volatile RecordTimerActivity running;
     /** How long before the date trigger the "wake" alarm goes off. */
-    private static final long DATE_WAKE_EARLY_MS = 60000;
+    private static final long DATE_WAKE_EARLY_MS = 10000;
     /** Within this long before the date trigger, Wildeye stays awake. */
     private static final long DATE_HOLD_MS = 150000;
     private long sleepStartUptime;
@@ -617,7 +617,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 // no clip), then "fire" at the time (starts the clip).
                 long wait = dateTime - CameraClock.now();
                 long nowEl = SystemClock.elapsedRealtime();
-                if (wait > DATE_WAKE_EARLY_MS + 5000) {
+                if (wait > DATE_WAKE_EARLY_MS + 2000) {
                     am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, nowEl + wait - DATE_WAKE_EARLY_MS, dateWakeAlarm);
                 }
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, nowEl + wait, dateFireAlarm);

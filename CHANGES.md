@@ -1,5 +1,9 @@
 # Changes
 
+## Wildeye 1.3
+
+- Date trigger wake alarm now goes off **10 seconds** before the set time (was 1 minute); the record alarm is still at the set time.
+
 ## Wildeye 1.2
 
 - **Date trigger works from Sony's power save (to be tested).** Two Android alarms go to a receiver registered in the app's manifest, so they're delivered even when Wildeye isn't running:
