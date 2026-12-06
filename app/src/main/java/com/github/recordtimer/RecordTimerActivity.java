@@ -305,10 +305,17 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         long upSec = SystemClock.uptimeMillis() / 1000;
         boolean justPoweredOn = upSec < POWER_ON_WINDOW_S;
         boolean returning = !createdNow;
-        boolean wokeUp = leftOpen && (justPoweredOn || returning);
+        // 0.9: the A7S doesn't restart Android when switched off; it suspends
+        // it. While suspended the "elapsed" clock runs on and the "uptime"
+        // clock stops, so a jump in their difference since Wildeye was paused
+        // means the camera was switched off (or slept) in between.
+        long gapNow = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis();
+        long offMs = gapNow - prefs.getLong("pauseGap", gapNow);
+        boolean wasOff = offMs > 3000;
+        boolean wokeUp = leftOpen && (justPoweredOn || returning || wasOff);
         try {
             Intent in = getIntent();
-            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " uptime=" + upSec + "s"
+            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
                     + " -> " + (wokeUp ? "camera woke/powered on: record" : "opened by you: no clip")
                     + " | intent " + (in == null ? "-" : in.getAction() + " flags=" + Integer.toHexString(in.getFlags())
                     + " extras=" + (in.getExtras() == null ? "-" : in.getExtras().keySet().toString())));
@@ -902,6 +909,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     protected void onPause() {
         super.onPause();
         Logger.log("onPause");
+        prefs.edit().putLong("pauseGap", SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()).commit();
         if (standby) { sleepReport(); PowerDiag.afterSleep(); }
         logBattery("app closing");
         cancelDateAlarm();

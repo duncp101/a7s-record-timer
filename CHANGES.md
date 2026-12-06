@@ -1,5 +1,9 @@
 # Changes
 
+## Wildeye 0.9
+
+- **Power switch off/on records again.** The 0.8 log showed Android on the A7S is never restarted by the power switch (uptime 10.6 h); the camera suspends it. So 0.7's "Android up less than 40 s" test never matched and switching the camera off and on no longer recorded. Wildeye now notes the clocks when it pauses; if the camera was switched off (or slept) before Wildeye comes back, and Wildeye had been left open, it records. Opening Wildeye yourself after exiting with the trash button still never records. The `start type:` line shows `cameraOffFor=`.
+
 ## Wildeye 0.8
 
 - **Sleep After** (new main-menu row under Start Camera Trap): how long the camera trap counts down before sleeping: 10, 15, 20, 30, 45 s, 1, 1.5, 2, 3, 5 or 10 min. Default 30 s; remembered. Changing it restarts the countdown. The countdown in the corner and the Start Camera Trap line show the chosen time.
