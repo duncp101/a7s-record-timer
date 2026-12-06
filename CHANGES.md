@@ -1,5 +1,11 @@
 # Changes
 
+## Wildeye 1.1
+
+- **Date trigger and Sony's power save:** the 6 Dec test showed the date trigger can't fire while the camera is in Sony's power save (set for 15:40, Sony sleep from 15:33, nothing happened), because Wildeye isn't running then. While a date trigger is waiting, Wildeye now keeps Sony's power save off and uses its own sleep only; once the date trigger has fired, Sony's power save is allowed again. The info text says so.
+
+Results from the same test (1.0): Sony's power save started 6 min after Wildeye's sleep; the camera stayed in it for 3 h 18 min and a half-press woke it and recorded (Wildeye recording 1.8 s after it started). Battery drain could not be measured: on the dummy battery the camera reports a fixed 100%.
+
 ## Wildeye 1.0
 
 From the 6 Dec Sony power-save test (Remote Ctrl off, Sony power save 5 min):
