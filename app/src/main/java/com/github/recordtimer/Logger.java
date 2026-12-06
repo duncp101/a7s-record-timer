@@ -43,7 +43,7 @@ public class Logger {
         if (internal == null) return;
         try {
             BufferedWriter w = new BufferedWriter(new FileWriter(internal, true));
-            w.append(TIME.format(new Date())).append(' ').append(msg);
+            w.append(CameraClock.format("HH:mm:ss.SSS", CameraClock.now())).append(' ').append(msg);
             w.newLine();
             w.close();
         } catch (Throwable ignored) { }

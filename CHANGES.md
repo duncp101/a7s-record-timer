@@ -1,5 +1,14 @@
 # Changes
 
+## Wildeye 0.5
+
+- **Real date and time.** Android's own clock on the camera isn't set (it showed 1970). Wildeye now reads the camera's own clock and time zone (Sony's TimeUtil, the one set in the camera menu), re-reading it on start, on every wake and when the date trigger fires. Used for the clock in the bottom bar, the editors, the time windows, the date trigger and the log timestamps. The session start line now includes the date.
+- **Date trigger alarm** is timed on the elapsed clock (runs through sleep), so it no longer depends on Android's wrong clock. Any date trigger set in 0.3/0.4 was saved against the wrong clock: set it again.
+- **Power diagnostics (reads only, changes nothing):**
+  - On start, a `POWER INFO` block: sleep states the kernel offers, whether `/proc/wakelocks` is readable, the processors, whether processor speed control (`cpufreq`) exists and which of its settings are writable, and which wake locks are held while awake.
+  - On every wake, `WAKE LOCKS during sleep`: each wake lock held while Wildeye slept, how long and what share of the sleep, longest first, and which are still held. Nothing runs during the sleep itself: one snapshot going to sleep, one on waking.
+- The log's version line now comes from the app itself (0.4 still said 0.3).
+
 ## Wildeye 0.4
 
 Fixes from the 0.3 tests and the overnight log of 5-6 Dec 2026:
