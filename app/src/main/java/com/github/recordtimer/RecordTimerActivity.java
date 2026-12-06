@@ -968,18 +968,25 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("surfaceCreated, camera=" + (camera != null));
         if (camera == null) { refresh(); return; }
         Logger.log("step 2: start live view");
-        if (startLiveView(holder, true)) Logger.log("step 2: ok");
+        final boolean liveOk = startLiveView(holder, true);
+        if (liveOk) Logger.log("step 2: ok");
         refresh();
         Logger.log("screen text set: " + cornerView.getText());
         // 0.4: record at once if this wake-up was a trigger, otherwise arm
         // the recorder now so the next trigger records without "Preparing".
-        if (recordAfterSurface || recordWhenReady) {
-            recordAfterSurface = false;
-            recordWhenReady = false;
-            recordSoon();
-        } else {
-            armRecorder();
-        }
+        // 0.6: if live view is being retried, wait for the retry first.
+        Runnable next = new Runnable() {
+            public void run() {
+                if (recordAfterSurface || recordWhenReady) {
+                    recordAfterSurface = false;
+                    recordWhenReady = false;
+                    recordSoon();
+                } else {
+                    armRecorder();
+                }
+            }
+        };
+        if (liveOk) next.run(); else ui.postDelayed(next, 700);
     }
 
     private final Runnable uiHeartbeat = new Runnable() {
