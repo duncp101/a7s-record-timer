@@ -140,7 +140,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private volatile int state = IDLE;
     private volatile long stopAt;          // SystemClock.elapsedRealtime() ms
     private volatile long clipStartedAt;
-    private boolean menuVisible = false; // 0.4: start with the menu hidden
+    private boolean menuVisible = false;
+    private boolean createdNow;
+    /** Wildeye counts as "resumed by power-on" if Android has been up less than this. */
+    private static final int POWER_ON_WINDOW_S = 40; // 0.4: start with the menu hidden
     private boolean learning;
     private boolean recordWhenReady;
     private int row;
@@ -207,6 +210,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        createdNow = true;
         installCrashLogger();
         Logger.init(this);
         CameraClock.sync();
@@ -291,7 +295,22 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // If we were open when the camera went to sleep, this resume is the
         // camera waking up again (the user exits with the trash button,
         // which clears the flag).
-        boolean wokeUp = prefs.getBoolean("open", false);
+        // 0.7: only record straight away if the camera has just been switched
+        // on (or woken) with Wildeye left open - not when you open Wildeye
+        // yourself from the app menu.
+        boolean leftOpen = prefs.getBoolean("open", false);
+        long upSec = SystemClock.uptimeMillis() / 1000;
+        boolean justPoweredOn = upSec < POWER_ON_WINDOW_S;
+        boolean returning = !createdNow;
+        boolean wokeUp = leftOpen && (justPoweredOn || returning);
+        try {
+            Intent in = getIntent();
+            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " uptime=" + upSec + "s"
+                    + " -> " + (wokeUp ? "camera woke/powered on: record" : "opened by you: no clip")
+                    + " | intent " + (in == null ? "-" : in.getAction() + " flags=" + Integer.toHexString(in.getFlags())
+                    + " extras=" + (in.getExtras() == null ? "-" : in.getExtras().keySet().toString())));
+        } catch (Throwable t) { Logger.error("start type", t); }
+        createdNow = false;
         prefs.edit().putBoolean("open", true).commit();
         recordWhenReady = wokeUp && allowSleep && recordOnWake && triggerBlockedReason() == null;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
@@ -1581,30 +1600,33 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         appendInfo(info, CameraClock.format("HH:mm", CameraClock.now()));
         infoView.setText(info);
 
-        StringBuilder s = new StringBuilder("Wildeye\n");
+        // 0.7: status on the top line next to the name, READY in green.
+        String status;
+        int statusColor;
         switch (state) {
-            case IDLE:
-                s.append(camera != null ? "READY" : "NO CAMERA");
-                break;
-            case STARTING:
-                s.append("STARTING...");
-                break;
+            case STARTING: status = "STARTING..."; statusColor = 0xFFFFB000; break;
             case RECORDING: {
                 long now = SystemClock.elapsedRealtime();
                 long left = Math.max(0, (stopAt - now + 999) / 1000);
-                s.append("● REC ").append(fmt((now - clipStartedAt) / 1000))
-                 .append("   stops in ").append(fmt(left));
+                status = "● REC " + fmt((now - clipStartedAt) / 1000) + "  stops in " + fmt(left);
+                statusColor = 0xFFFF5050;
                 break;
             }
-            case STOPPING:
-                s.append("SAVING...");
+            case STOPPING: status = "SAVING..."; statusColor = Color.WHITE; break;
+            default:
+                if (camera != null) { status = "READY"; statusColor = 0xFF3CDC50; }
+                else { status = "NO CAMERA"; statusColor = 0xFFFFB000; }
                 break;
         }
+        android.text.SpannableStringBuilder s = new android.text.SpannableStringBuilder("Wildeye  ");
+        int st = s.length();
+        s.append(status);
+        s.setSpan(new android.text.style.ForegroundColorSpan(statusColor), st, s.length(), 0);
         String blocked = state == IDLE ? triggerBlockedReason() : null;
         if (blocked != null) s.append("\n").append(blocked);
         if (message.length() > 0) s.append("\n").append(message);
         cornerView.setText(s);
-        cornerView.setTextColor(state == RECORDING ? 0xFFFF5050 : Color.WHITE);
+        cornerView.setTextColor(Color.WHITE);
 
         if (!menuVisible) {
             menuView.setText("MENU: Wildeye settings");
@@ -1771,7 +1793,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // ======================================================================
 
     private void applyAutoPowerOff() {
-        setAutoPowerOffMode(standby && state == IDLE);
+        // 0.7: with Camera Trap ON, Sony's own power save is allowed whenever
+        // Wildeye is idle (awake or asleep), so a Sony power-save time shorter
+        // than Wildeye's 30 s can take over. Never while recording.
+        setAutoPowerOffMode(allowSleep && state == IDLE);
     }
 
     private void setAutoPowerOffMode(boolean enable) {

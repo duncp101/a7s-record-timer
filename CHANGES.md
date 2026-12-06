@@ -1,5 +1,11 @@
 # Changes
 
+## Wildeye 0.7
+
+- **No clip when you open Wildeye yourself.** Wildeye only records straight away when the camera has just been switched on (Android up less than 40 s) or woken with Wildeye left open. Opening it from the app menu just shows READY. The log line `start type:` records which it decided and what Sony's launch looked like, so this can be refined.
+- **READY in green on the top line**, next to "Wildeye". Other states there too: STARTING (amber), ● REC with time (red), SAVING, NO CAMERA (amber).
+- **Sony's own power save allowed while idle** when Start Camera Trap is ON (awake or asleep, never while recording). Before, Wildeye blocked it while awake. If Sony's power-save time is shorter than Wildeye's 30 s, Sony's sleep should now take over; a half-press wakes the camera and Wildeye records.
+
 ## Wildeye 0.6
 
 - **Extend Trigger and Delay Between Shots start OFF** every time Wildeye opens. Other settings are still remembered.
