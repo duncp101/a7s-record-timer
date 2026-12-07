@@ -93,7 +93,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private static final String[] INFO = {
         "Time Window: choose the times when a half-shutter / remote input can wake the camera and record. Outside the windows, triggers are ignored. Two windows per day.",
         "Time Window 2: a second filming window in the same day (e.g. dawn and dusk).",
-        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. It can wait in Sony's power save: an alarm wakes the camera 10 s before and a second one starts the clip.",
+        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. While waiting, the camera stays in Wildeye's own sleep (Sony's power save can't be woken by the clock), which uses roughly 10-20% battery per hour, so use external power for long waits.",
         "How long to wait after a clip before a half-shutter trigger can wake the camera and record again (1 min - 10 hours). Lets you capture a variety of activity across the day instead of using up all your battery and card space at once.",
         "If the camera itself powers down and is then woken: record a clip straight away, or just wait.",
         "Press ●, then press the remote / button you want to use as a trigger.",
@@ -1958,7 +1958,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // sleep keeps the alarm alive.
         // 1.2: Sony's power save is allowed while a date trigger waits (its
         // alarms now wake the camera), except in the last minutes before it.
-        setAutoPowerOffMode(standby && state == IDLE && !dateDueSoon());
+        // 1.5: the overnight test (7 Dec) showed Android alarms can NOT wake
+        // the camera from Sony's power save (date trigger at 06:30 missed, the
+        // camera slept on until 08:31). So while a date trigger is waiting,
+        // Sony's power save stays off and the camera uses Wildeye's own sleep,
+        // where the alarms do work (18:04:50 test on 6 Dec).
+        setAutoPowerOffMode(standby && state == IDLE && !dateOn);
     }
 
     private void setAutoPowerOffMode(boolean enable) {

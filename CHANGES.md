@@ -1,5 +1,12 @@
 # Changes
 
+## Wildeye 1.5
+
+From the overnight test of 6-7 Dec (1.3, real battery):
+- **Date trigger can't wake the camera from Sony's power save.** The trigger was set for 06:30; the camera stayed in Sony's sleep until 08:31 and no alarm arrived (Android's uptime barely moved all night: it was fully suspended). So while a date trigger is waiting, Sony's power save is now kept off again and the camera waits in Wildeye's own sleep, where both alarms work (proved 6 Dec 18:04:50 / 18:05:00). Info text updated: expect roughly 10-20% battery per hour while waiting; use external power for long waits.
+- **Sony's power save uses almost nothing:** about 20 h in Sony's sleep across the test for about 1% of the battery. Each trigger (20 s clip + 30 s countdown + 10 s before Sony's sleep) used about 1%.
+- Includes 1.4 (delay survives Sony's sleep; blocked wakes go straight back to sleep).
+
 ## Wildeye 1.4
 
 - **Delay Between Shots survives Sony's power save.** Waking from Sony's sleep restarts Wildeye; before, that reset the delay to Off and forgot when the last clip ended, so the delay did nothing after a Sony sleep. Now the end of the last clip is saved on the camera's clock, and when Wildeye restarts because the armed camera trap woke up, your Delay and Extend Trigger settings are kept. Opening Wildeye yourself still starts with both Off.
