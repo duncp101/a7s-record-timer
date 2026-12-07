@@ -1,5 +1,10 @@
 # Changes
 
+## Wildeye 1.4
+
+- **Delay Between Shots survives Sony's power save.** Waking from Sony's sleep restarts Wildeye; before, that reset the delay to Off and forgot when the last clip ended, so the delay did nothing after a Sony sleep. Now the end of the last clip is saved on the camera's clock, and when Wildeye restarts because the armed camera trap woke up, your Delay and Extend Trigger settings are kept. Opening Wildeye yourself still starts with both Off.
+- **Blocked wake from Sony's sleep goes straight back to sleep:** if a wake comes during the delay, outside a time window or while waiting for a date trigger, Wildeye shows "Not recording: ..." for about 3 s and returns to its sleep (then Sony's).
+
 ## Wildeye 1.3
 
 - Date trigger wake alarm now goes off **10 seconds** before the set time (was 1 minute); the record alarm is still at the set time.

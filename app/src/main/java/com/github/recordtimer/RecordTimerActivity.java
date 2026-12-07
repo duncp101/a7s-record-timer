@@ -365,6 +365,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         try { displayManager = new DisplayManager(); } catch (Throwable t) { Logger.error("display manager", t); }
         setSavingBattery(false);
         lastActivity = SystemClock.elapsedRealtime();
+        // 1.4: woken from Sony's sleep but the trigger is blocked (delay,
+        // time window, date trigger): go straight back to sleep.
+        String blockedNow = triggerBlockedReason();
+        if (wokeUp && !recordWhenReady && blockedNow != null && allowSleep) {
+            Logger.log("woke from Sony sleep but " + blockedNow + ": back to sleep");
+            message = "Not recording: " + blockedNow;
+            lastActivity = SystemClock.elapsedRealtime() - sleepSecs() * 1000L + 3000;
+        }
         openCamera();
         setupCameraInfo();
         try {
@@ -550,8 +558,10 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         if (dateOn && dateTime > CameraClock.now()) {
             return "waiting for date trigger (" + fmtDate(dateTime) + ")";
         }
+        // 1.4: measured on the camera's clock and saved, so the delay survives
+        // Wildeye restarting after Sony's power save.
         long rest = lastClipEnd > 0 && DELAYS[delayIndex] > 0
-                ? lastClipEnd + DELAYS[delayIndex] * 1000L - SystemClock.elapsedRealtime() : 0;
+                ? lastClipEnd + DELAYS[delayIndex] * 1000L - CameraClock.now() : 0;
         if (rest > 0) return "resting, next shot in " + fmtDelay((int) (rest / 1000) + 1);
         if (winOn[0] || winOn[1]) {
             Calendar c = CameraClock.calendar();
@@ -1355,7 +1365,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private void onRecStopped() {
         Logger.log("onRecStopped state=" + state);
         if (state != IDLE) {
-            lastClipEnd = SystemClock.elapsedRealtime();
+            lastClipEnd = CameraClock.now();
+            prefs.edit().putLong("lastClipEnd", lastClipEnd).commit();
             if (DELAYS[delayIndex] > 0) {
                 Logger.log("delay between shots: next trigger allowed in " + fmtDelay(DELAYS[delayIndex]));
             }
@@ -1842,7 +1853,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         lengthIndex = clamp(prefs.getInt("length", 6), 0, LENGTHS.length - 1); // 1m
         // Extend Trigger: only extend / ignore now ("stop early" removed)
         // 0.6: Extend Trigger always starts OFF when Wildeye opens.
-        retrigger = RT_IGNORE;
+        // 1.4: only when YOU open Wildeye; a restart after Sony's power save
+        // (camera trap armed) keeps your settings.
+        boolean resumingTrap = prefs.getBoolean("trapAsleep", false);
+        lastClipEnd = prefs.getLong("lastClipEnd", 0);
+        retrigger = resumingTrap && prefs.getInt("retrigger", RT_IGNORE) == RT_EXTEND ? RT_EXTEND : RT_IGNORE;
         // Start Camera Trap: on/off (older versions stored a sleep time)
         boolean trap = prefs.contains("trap") ? prefs.getBoolean("trap", false)
                 : prefs.getInt("sleepAfter", prefs.getBoolean("allowSleep", false) ? 1 : 0) > 0;
@@ -1858,7 +1873,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         dateOn = prefs.getBoolean("dateOn", false);
         dateTime = prefs.getLong("dateTime", 0);
         // 0.6: Delay Between Shots always starts OFF when Wildeye opens.
-        delayIndex = 0;
+        delayIndex = resumingTrap ? clamp(prefs.getInt("delayIndex", 0), 0, DELAYS.length - 1) : 0;
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
         logSettings("loaded");
