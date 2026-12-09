@@ -369,12 +369,19 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // time window, date trigger): go straight back to sleep.
         String blockedNow = triggerBlockedReason();
         if (wokeUp && !recordWhenReady && blockedNow != null && allowSleep) {
-            Logger.log("woke from Sony sleep but " + blockedNow + ": back to sleep");
+            // 1.6: stay dark: no camera, no live view, screen off, straight
+            // back into Wildeye's sleep so Sony's power save returns ~10 s later.
+            Logger.log("woke from Sony sleep but " + blockedNow + ": straight back to sleep (screen kept dark)");
             message = "Not recording: " + blockedNow;
-            lastActivity = SystemClock.elapsedRealtime() - sleepSecs() * 1000L + 3000;
+            quickSleep = true;
+            sleepCover.setVisibility(View.VISIBLE);
+            surfaceView.setVisibility(View.GONE);
+            try { setPanel(false); } catch (Throwable t) { Logger.error("panel off", t); }
         }
-        openCamera();
-        setupCameraInfo();
+        if (!quickSleep) {
+            openCamera();
+            setupCameraInfo();
+        }
         try {
             Logger.log("mode dial status=" + ScalarInput.getKeyStatus(ScalarInput.ISV_KEY_MODE_DIAL).status);
         } catch (Throwable t) { Logger.error("mode dial", t); }
@@ -396,9 +403,16 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         running = this; // 1.2
         logBattery("app opened");
         Logger.log("clock now " + fmtDate(CameraClock.now()) + (CameraClock.isSynced() ? "" : " (CAMERA CLOCK NOT READ - set date/time in the camera menu)"));
-        PowerDiag.logSystemInfo();
+        if (!quickSleep) PowerDiag.logSystemInfo();
         startTimers();
+        if (quickSleep) {
+            quickSleep = false;
+            ui.post(new Runnable() { public void run() { if (!standby && state == IDLE) enterStandby(); } });
+        }
     }
+
+    /** 1.6: woken by a blocked trigger: go back to sleep without starting the camera. */
+    private boolean quickSleep;
 
     // ======================================================================
     // Battery logging (one line a minute, plus at every state change)

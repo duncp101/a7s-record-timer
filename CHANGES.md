@@ -1,5 +1,11 @@
 # Changes
 
+## Wildeye 1.6
+
+- **Blocked wake from Sony's sleep stays dark.** When a trigger wakes the camera from Sony's power save outside the time window (or during the delay / while a date trigger waits), Wildeye no longer opens the camera or live view: it keeps the screen black, turns the monitor off and goes straight back into its own sleep, so Sony's power save returns about 10 s later (Sony's shortest setting). In 1.5 the screen and live view came on for about 4 s first (seen 9 Dec 09:07). The camera itself still wakes briefly: Sony's system wakes on the button before Wildeye can run, and that can't be blocked from inside the camera.
+
+From the 7-9 Dec log (1.5, real battery): Sony's sleep 22:24-11:27 (13 h) 79%->79%, 13:43-08:01 (18 h) 76%->75%, 09:07-17:59 (9 h) 66%->65%. Each trigger with a 20 s clip about 1%.
+
 ## Wildeye 1.5
 
 From the overnight test of 6-7 Dec (1.3, real battery):
