@@ -1,5 +1,9 @@
 # Changes
 
+## 1.8
+- Removed the Time and Date Trigger from the Advanced menu. Dates are now handled by the Wild Eye Sentinel, which can wake the camera from Sony's power save (the camera's own clock can't). A date set in an older version is cleared and its alarms cancelled.
+- Sony's power save is no longer held off for a waiting date, so the camera always sleeps in Sony's low-power mode when armed.
+
 ## 1.7
 - One build for both the Sony a7S (ILCE-7S) and the a7S II (ILCE-7SM2). Wildeye detects the camera at start, shows it in the menu title ("WILDEYE (a7S II)") and logs the model and Android version.
 - a7S II: clips follow the camera's own movie settings, so choose XAVC S 4K in the camera's menu for internal 4K.

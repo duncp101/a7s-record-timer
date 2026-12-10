@@ -80,8 +80,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // Main menu
     private static final int ROW_LENGTH = 0, ROW_RETRIGGER = 1, ROW_SLEEP = 2, ROW_SLEEPTIME = 3, ROW_ADVANCED = 4, ROWS = 5;
     // Advanced menu
-    private static final int A_WIN1 = 0, A_WIN2 = 1, A_DATE = 2, A_DELAY = 3,
-            A_WAKE = 4, A_LEARN = 5, A_RESET = 6, A_BACK = 7, A_ROWS = 8;
+    // 1.8: the date trigger is gone from the menu (the Wild Eye Sentinel does
+    // dates now, and can wake the camera from Sony's power save, which the
+    // camera's own clock can't). A_DATE is kept only so old code compiles; no
+    // row ever has that number.
+    private static final int A_WIN1 = 0, A_WIN2 = 1, A_DELAY = 2,
+            A_WAKE = 3, A_LEARN = 4, A_RESET = 5, A_BACK = 6, A_ROWS = 7, A_DATE = -1;
 
     // Delay Between Shots, seconds (0 = off)
     private static final int[] DELAYS = { 0, 60, 300, 600, 900, 1800, 3600, 7200, 10800,
@@ -94,7 +98,6 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     private static final String[] INFO = {
         "Time Window: choose the times when a half-shutter / remote input can wake the camera and record. Outside the windows, triggers are ignored. Two windows per day.",
         "Time Window 2: a second filming window in the same day (e.g. dawn and dusk).",
-        "This setting can be used inside a burrow if you're filming wildlife emergence or a particular event that happens later. The camera comes on at the set date and time (weeks or months ahead) and records for the clip length. After that, the half-shutter trigger works as normal. Needs external power for long waits. While waiting, the camera stays in Wildeye's own sleep (Sony's power save can't be woken by the clock), which uses roughly 10-20% battery per hour, so use external power for long waits.",
         "How long to wait after a clip before a half-shutter trigger can wake the camera and record again (1 min - 10 hours). Lets you capture a variety of activity across the day instead of using up all your battery and card space at once.",
         "If the camera itself powers down and is then woken: record a clip straight away, or just wait.",
         "Press ●, then press the remote / button you want to use as a trigger.",
@@ -238,6 +241,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log(CameraClock.status());
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
+        cancelDateAlarm();   // 1.8: clear any date alarm left by an older version
 
         FrameLayout root = new FrameLayout(this);
         SurfaceView surface = new SurfaceView(this);
@@ -1808,7 +1812,6 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                     winOn[0] ? hhmm(winStart[0]) + " - " + hhmm(winEnd[0]) : "OFF");
             line(m, advRow == A_WIN2, "Time Window 2",
                     winOn[1] ? hhmm(winStart[1]) + " - " + hhmm(winEnd[1]) : "OFF");
-            line(m, advRow == A_DATE, "Time and Date Trigger", dateOn ? fmtDate(dateTime) : "OFF");
             line(m, advRow == A_DELAY, "Delay Between Shots", fmtDelay(DELAYS[delayIndex]));
             line(m, advRow == A_WAKE, "If camera powers down",
                     recordOnWake ? "record on wake-up" : "just wait");
@@ -1887,8 +1890,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             winStart[i] = prefs.getInt("winStart" + i, i == 0 ? 6 * 60 : 17 * 60);
             winEnd[i] = prefs.getInt("winEnd" + i, i == 0 ? 19 * 60 : 21 * 60);
         }
-        dateOn = prefs.getBoolean("dateOn", false);
-        dateTime = prefs.getLong("dateTime", 0);
+        // 1.8: date trigger removed; a date set in an older version is dropped.
+        dateOn = false;
+        dateTime = 0;
         // 0.6: Delay Between Shots always starts OFF when Wildeye opens.
         delayIndex = resumingTrap ? clamp(prefs.getInt("delayIndex", 0), 0, DELAYS.length - 1) : 0;
         triggers = parseKeys(prefs.getString("triggers", null));
