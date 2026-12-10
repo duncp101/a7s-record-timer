@@ -41,7 +41,8 @@ import com.sony.scalar.sysutil.ScalarInput;
 import com.sony.scalar.sysutil.didep.Gpelibrary;
 
 /**
- * Record Timer: a PlayMemories-style camera app for the Sony A7S (ILCE-7S).
+ * Record Timer: a PlayMemories-style camera app for the Sony A7S (ILCE-7S)
+ * and, from 1.7, the A7S II (ILCE-7SM2): one build, model detected at start.
  *
  * A wired remote (or any button you teach it) starts a video clip; the app
  * stops the clip after the length set in its own menu. It can bring itself
@@ -231,7 +232,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.copyToCard("previous session");
         String ver = "?";
         try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Throwable ignored) { }
-        Logger.log("==== Wildeye " + ver + " start, " + android.os.Build.MODEL + ", " + CameraClock.format("d MMM yyyy", CameraClock.now()));
+        Logger.log("==== Wildeye " + ver + " start, " + CameraModel.describe() + ", " + CameraClock.format("d MMM yyyy", CameraClock.now()));
+        if (!CameraModel.isSupported()) message = "Untested camera: " + CameraModel.MODEL;
+        else if (CameraModel.hasInternal4K()) Logger.log("a7S II: clip format follows the camera's movie menu (choose XAVC S 4K for internal 4K)");
         Logger.log(CameraClock.status());
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
@@ -1788,7 +1791,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         StringBuilder m = new StringBuilder();
         if (!advanced) {
-            m.append("WILDEYE\n");
+            m.append("WILDEYE  (").append(CameraModel.name()).append(")\n");
             line(m, row == ROW_LENGTH, "Clip Length", fmt(LENGTHS[lengthIndex]));
             line(m, row == ROW_RETRIGGER, "Extend Trigger",
                     retrigger == RT_EXTEND ? "ON (extend clip)" : "OFF (ignore)");

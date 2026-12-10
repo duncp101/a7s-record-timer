@@ -1,5 +1,11 @@
 # Changes
 
+## 1.7
+- One build for both the Sony a7S (ILCE-7S) and the a7S II (ILCE-7SM2). Wildeye detects the camera at start, shows it in the menu title ("WILDEYE (a7S II)") and logs the model and Android version.
+- a7S II: clips follow the camera's own movie settings, so choose XAVC S 4K in the camera's menu for internal 4K.
+- Any other camera shows "Untested camera" and is logged.
+- a7S II is untested on real hardware: first test notes in the release message.
+
 ## Wildeye 1.6
 
 - **Blocked wake from Sony's sleep stays dark.** When a trigger wakes the camera from Sony's power save outside the time window (or during the delay / while a date trigger waits), Wildeye no longer opens the camera or live view: it keeps the screen black, turns the monitor off and goes straight back into its own sleep, so Sony's power save returns about 10 s later (Sony's shortest setting). In 1.5 the screen and live view came on for about 4 s first (seen 9 Dec 09:07). The camera itself still wakes briefly: Sony's system wakes on the button before Wildeye can run, and that can't be blocked from inside the camera.
