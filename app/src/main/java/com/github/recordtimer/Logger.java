@@ -21,7 +21,7 @@ import java.util.Date;
  * memory card: once the video recorder is prepared it takes over the card,
  * and writing to the card from the app then blocks forever (v0.2/v0.3 froze).
  *
- * The internal log is copied to RECTIMER.TXT on the card at safe moments:
+ * The internal log is copied to WildEye.txt on the card (RECTIMER.TXT before 2.1) at safe moments:
  * when the app starts (before the recorder exists - this also rescues the
  * log of a session that ended with the battery pulled) and when it closes
  * (after the recorder is released).
@@ -31,7 +31,7 @@ public class Logger {
     private static File internal;
 
     public static File cardFile() {
-        return new File(Environment.getExternalStorageDirectory(), "RECTIMER.TXT");
+        return new File(Environment.getExternalStorageDirectory(), "WildEye.txt");
     }
 
     public static synchronized void init(Context ctx) {

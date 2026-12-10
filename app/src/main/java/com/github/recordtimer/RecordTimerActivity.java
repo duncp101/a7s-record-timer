@@ -153,6 +153,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     /** Wildeye counts as "resumed by power-on" if Android has been up less than this. */
     private static final int POWER_ON_WINDOW_S = 40; // 0.4: start with the menu hidden
     private boolean learning;
+    /** 2.1: what set off the clip being started, for Triggerlog.txt. */
+    private String triggerReason;
     private boolean recordWhenReady;
     private int row;
     private boolean advanced;   // showing the Advanced menu
@@ -228,12 +230,14 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         createdNow = true;
         installCrashLogger();
         Logger.init(this);
+        TriggerLog.init(this);
         CameraClock.sync();
         worker = new HandlerThread("recorder");
         worker.start();
         handler = new Handler(worker.getLooper());
         // Rescue the log of a previous session (e.g. ended by pulling the battery).
         Logger.copyToCard("previous session");
+        TriggerLog.writeToCard();
         String ver = "?";
         try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Throwable ignored) { }
         Logger.log("==== Wildeye " + ver + " start, " + CameraModel.describe() + ", " + CameraClock.format("d MMM yyyy", CameraClock.now()));
@@ -1107,6 +1111,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         Logger.log("onPause done, recorder released");
         // Recorder and camera are released, so the card is free again.
         Logger.copyToCard("session closed normally");
+        TriggerLog.writeToCard();
     }
 
     @Override
@@ -1291,6 +1296,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
                 } else if (retrigger == RT_EXTEND) {
                     stopAt = SystemClock.elapsedRealtime() + LENGTHS[lengthIndex] * 1000L;
                     message = "Extended";
+                    TriggerLog.add("Extended clip (" + (triggerReason != null ? triggerReason : "trigger") + ")");
+                    triggerReason = null;
                     refresh();
                 }
                 break;
@@ -1363,6 +1370,8 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             return;
         }
         if (!ok) {
+            TriggerLog.add("Failed: camera refused to record (" + (triggerReason != null ? triggerReason : "camera woke up") + ")");
+            triggerReason = null;
             message = "Camera refused to record (card full / wrong mode?)";
             state = IDLE;
             applyAutoPowerOff();
@@ -1370,6 +1379,9 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             return;
         }
         state = RECORDING;
+        TriggerLog.add("Recorded " + fmt(LENGTHS[lengthIndex]) + " clip ("
+                + (triggerReason != null ? triggerReason : "camera woke up") + ")");
+        triggerReason = null;
         clipStartedAt = SystemClock.elapsedRealtime();
         stopAt = clipStartedAt + LENGTHS[lengthIndex] * 1000L;
         handler.removeCallbacks(ticker);
@@ -1447,11 +1459,15 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             if (contains(triggers, sc) || contains(SHUTTER_KEYS, sc)) {
                 String why = triggerBlockedReason();
                 if (why != null) {
-                    if (contains(triggers, sc)) Logger.log("trigger " + sc + " ignored while asleep: " + why);
+                    if (contains(triggers, sc)) {
+                        Logger.log("trigger " + sc + " ignored while asleep: " + why);
+                        TriggerLog.add("Ignored (" + keyName(sc) + "): " + why);
+                    }
                     return true; // stay fully asleep
                 }
             }
             Logger.log("standby: woken by key " + sc);
+            if (contains(triggers, sc)) triggerReason = keyName(sc);
             exitStandby(contains(triggers, sc));
             return true;
         }
@@ -1480,9 +1496,11 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             if (why != null) {
                 message = "Trigger ignored: " + why;
                 Logger.log("trigger " + sc + " ignored: " + why);
+                TriggerLog.add("Ignored (" + keyName(sc) + "): " + why);
                 refresh();
                 return true;
             }
+            triggerReason = keyName(sc);
             handler.post(new Runnable() { public void run() { onTrigger(); } });
             return true;
         }

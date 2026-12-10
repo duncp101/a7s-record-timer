@@ -1,5 +1,9 @@
 # Changes
 
+## 2.1
+- The log on the card is now called WildEye.txt (was RECTIMER.TXT).
+- New Triggerlog.txt on the card root: totals at the top (triggers, clips recorded, extended, ignored), then every trigger with its date, time and what set it off. Added to when Wildeye opens and closes; delete the file to start a fresh log.
+
 ## 2.0
 - Half-pressing the shutter (on the camera, a cable release or the Wild Eye Sentinel) now triggers a clip by default. No need to add it under Add trigger button.
 - Trigger lists saved by older versions get the half-press added once, automatically.
