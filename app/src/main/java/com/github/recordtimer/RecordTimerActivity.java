@@ -75,6 +75,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             ScalarInput.ISV_KEY_STASTOP,      // camera MOVIE button
             ScalarInput.ISV_KEY_LANC_RECSTOP, // wired remote REC/STOP
             ScalarInput.ISV_KEY_LANC_STASTOP, // wired remote START/STOP
+            ScalarInput.ISV_KEY_S1_1,         // 2.0: half press (camera, cable release or Sentinel)
             ScalarInput.ISV_KEY_S2 };         // full press (camera or cable release)
 
     // Main menu
@@ -101,7 +102,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         "How long to wait after a clip before a half-shutter trigger can wake the camera and record again (1 min - 10 hours). Lets you capture a variety of activity across the day instead of using up all your battery and card space at once.",
         "If the camera itself powers down and is then woken: record a clip straight away, or just wait.",
         "Press ●, then press the remote / button you want to use as a trigger.",
-        "Back to the default triggers: MOVIE, remote REC, remote START/STOP, shutter full press.",
+        "Back to the default triggers: MOVIE, remote REC, remote START/STOP, shutter half or full press.",
         ""
     };
 
@@ -1936,6 +1937,18 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         delayIndex = resumingTrap ? clamp(prefs.getInt("delayIndex", 0), 0, DELAYS.length - 1) : 0;
         triggers = parseKeys(prefs.getString("triggers", null));
         if (triggers.length == 0) triggers = DEFAULT_TRIGGERS.clone();
+        // 2.0: half-press is a default trigger. Add it once to trigger lists
+        // saved by older versions.
+        if (!prefs.getBoolean("halfPressDefault", false)) {
+            if (!contains(triggers, ScalarInput.ISV_KEY_S1_1)) {
+                int[] t = new int[triggers.length + 1];
+                System.arraycopy(triggers, 0, t, 0, triggers.length);
+                t[triggers.length] = ScalarInput.ISV_KEY_S1_1;
+                triggers = t;
+            }
+            prefs.edit().putBoolean("halfPressDefault", true).commit();
+            saveSettings();
+        }
         logSettings("loaded");
     }
 

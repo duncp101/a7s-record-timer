@@ -1,5 +1,10 @@
 # Changes
 
+## 2.0
+- Half-pressing the shutter (on the camera, a cable release or the Wild Eye Sentinel) now triggers a clip by default. No need to add it under Add trigger button.
+- Trigger lists saved by older versions get the half-press added once, automatically.
+- Reset trigger buttons now restores: MOVIE, remote REC, remote START/STOP, shutter half or full press.
+
 ## 1.9
 - Opening Wildeye yourself never records a clip. Before, if Wildeye had been closed while the camera trap was asleep (by a USB install, the playback button or a battery pull), the next open from the Application List recorded straight away.
 - A clip on start-up now needs the trap to have been asleep AND the camera to have brought Wildeye back (a wake / power-on, with Sony's boot extras, or Wildeye left open across a power-off).
