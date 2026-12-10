@@ -236,8 +236,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         String ver = "?";
         try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Throwable ignored) { }
         Logger.log("==== Wildeye " + ver + " start, " + CameraModel.describe() + ", " + CameraClock.format("d MMM yyyy", CameraClock.now()));
-        if (!CameraModel.isSupported()) message = "Untested camera: " + CameraModel.MODEL;
-        else if (CameraModel.hasInternal4K()) Logger.log("a7S II: clip format follows the camera's movie menu (choose XAVC S 4K for internal 4K)");
+        if (CameraModel.hasInternal4K()) Logger.log("a7S II: clip format follows the camera's movie menu (choose XAVC S 4K for internal 4K)");
         Logger.log(CameraClock.status());
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE);
         loadSettings();
@@ -352,7 +351,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
             Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " trapAsleep=" + trapAsleep + " cameraWake=" + cameraWake + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
                     + " -> " + (wokeUp ? "camera woke/powered on: record" : "opened by you: no clip")
                     + " | intent " + (in == null ? "-" : in.getAction() + " flags=" + Integer.toHexString(in.getFlags())
-                    + " extras=" + (in.getExtras() == null ? "-" : in.getExtras().keySet().toString())));
+                    + " extras=" + extrasText(in)));
         } catch (Throwable t) { Logger.error("start type", t); }
         createdNow = false;
         try {
@@ -1804,7 +1803,7 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         StringBuilder m = new StringBuilder();
         if (!advanced) {
-            m.append("WILDEYE  (").append(CameraModel.name()).append(")\n");
+            m.append("WILDEYE\n");
             line(m, row == ROW_LENGTH, "Clip Length", fmt(LENGTHS[lengthIndex]));
             line(m, row == ROW_RETRIGGER, "Extend Trigger",
                     retrigger == RT_EXTEND ? "ON (extend clip)" : "OFF (ignore)");
@@ -1884,6 +1883,20 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
      * extras param_boot_factor / param_from_arbiter. When you open Wildeye
      * yourself from the Application List those extras are missing.
      */
+    /** 1.9: extras with their values, to learn what each kind of start looks like. */
+    private static String extrasText(Intent in) {
+        try {
+            android.os.Bundle b = in.getExtras();
+            if (b == null) return "-";
+            StringBuilder sb = new StringBuilder("{");
+            for (String k : b.keySet()) {
+                if (sb.length() > 1) sb.append(", ");
+                sb.append(k).append("=").append(String.valueOf(b.get(k)));
+            }
+            return sb.append("}").toString();
+        } catch (Throwable t) { return "?"; }
+    }
+
     private static boolean startedByCameraWake(Intent in) {
         try {
             return in != null && in.getExtras() != null
