@@ -331,7 +331,12 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         // Sony's power save or was switched off. Any button that wakes the
         // camera then starts a clip (subject to windows/delay/date).
         boolean trapAsleep = prefs.getBoolean("trapAsleep", false);
-        boolean wokeUp = trapAsleep;
+        // 1.9: a clip on start-up needs BOTH the trap to have been asleep AND
+        // the camera to have brought Wildeye back (a wake / power-on intent,
+        // or Wildeye still open across a power-off). Opening Wildeye yourself
+        // never records, even if it was closed while the trap was asleep.
+        boolean cameraWake = startedByCameraWake(getIntent()) || (returning && wasOff);
+        boolean wokeUp = trapAsleep && cameraWake;
         // 1.2: opened by a date trigger alarm?
         String dateStage = null;
         try {
@@ -344,12 +349,16 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
         }
         try {
             Intent in = getIntent();
-            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " trapAsleep=" + trapAsleep + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
+            Logger.log("start type: leftOpen=" + leftOpen + " fresh=" + createdNow + " trapAsleep=" + trapAsleep + " cameraWake=" + cameraWake + " uptime=" + upSec + "s cameraOffFor=" + (offMs / 1000) + "s"
                     + " -> " + (wokeUp ? "camera woke/powered on: record" : "opened by you: no clip")
                     + " | intent " + (in == null ? "-" : in.getAction() + " flags=" + Integer.toHexString(in.getFlags())
                     + " extras=" + (in.getExtras() == null ? "-" : in.getExtras().keySet().toString())));
         } catch (Throwable t) { Logger.error("start type", t); }
         createdNow = false;
+        try {
+            Intent in = getIntent();
+            if (in != null) { in.removeExtra("param_boot_factor"); in.removeExtra("param_from_arbiter"); }
+        } catch (Throwable ignored) { }
         prefs.edit().putBoolean("open", true).putBoolean("trapAsleep", false).commit();
         recordWhenReady = wokeUp && allowSleep && recordOnWake && triggerBlockedReason() == null;
         if (wokeUp) message = recordWhenReady ? "Woke up: starting clip" : "Woke up: ready";
@@ -1869,13 +1878,30 @@ public class RecordTimerActivity extends Activity implements SurfaceHolder.Callb
     // Settings
     // ======================================================================
 
+    /**
+     * 1.9: true only when the CAMERA brought Wildeye back (woken from Sony's
+     * power save or switched back on): Sony then starts the app with the
+     * extras param_boot_factor / param_from_arbiter. When you open Wildeye
+     * yourself from the Application List those extras are missing.
+     */
+    private static boolean startedByCameraWake(Intent in) {
+        try {
+            return in != null && in.getExtras() != null
+                    && (in.hasExtra("param_boot_factor") || in.hasExtra("param_from_arbiter"));
+        } catch (Throwable t) { return false; }
+    }
+
     private void loadSettings() {
         lengthIndex = clamp(prefs.getInt("length", 6), 0, LENGTHS.length - 1); // 1m
         // Extend Trigger: only extend / ignore now ("stop early" removed)
         // 0.6: Extend Trigger always starts OFF when Wildeye opens.
         // 1.4: only when YOU open Wildeye; a restart after Sony's power save
         // (camera trap armed) keeps your settings.
-        boolean resumingTrap = prefs.getBoolean("trapAsleep", false);
+        // 1.9: and only when the camera itself restarted Wildeye. A stale flag
+        // (Wildeye closed by a USB install, the playback button, a battery
+        // pull) no longer counts, so a normal open always starts with
+        // Extend Trigger and Delay Between Shots OFF.
+        boolean resumingTrap = prefs.getBoolean("trapAsleep", false) && startedByCameraWake(getIntent());
         lastClipEnd = prefs.getLong("lastClipEnd", 0);
         retrigger = resumingTrap && prefs.getInt("retrigger", RT_IGNORE) == RT_EXTEND ? RT_EXTEND : RT_IGNORE;
         // Start Camera Trap: on/off (older versions stored a sleep time)

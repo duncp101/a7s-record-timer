@@ -1,5 +1,10 @@
 # Changes
 
+## 1.9
+- Opening Wildeye yourself never records a clip. Before, if Wildeye had been closed while the camera trap was asleep (by a USB install, the playback button or a battery pull), the next open from the Application List recorded straight away.
+- A clip on start-up now needs the trap to have been asleep AND the camera to have brought Wildeye back (a wake / power-on, with Sony's boot extras, or Wildeye left open across a power-off).
+- Delay Between Shots and Extend Trigger always start OFF when you open Wildeye; they are only kept when the camera itself restarts Wildeye after Sony's power save.
+
 ## 1.8
 - Removed the Time and Date Trigger from the Advanced menu. Dates are now handled by the Wild Eye Sentinel, which can wake the camera from Sony's power save (the camera's own clock can't). A date set in an older version is cleared and its alarms cancelled.
 - Sony's power save is no longer held off for a waiting date, so the camera always sleeps in Sony's low-power mode when armed.

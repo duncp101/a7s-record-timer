@@ -8,8 +8,8 @@ android {
         applicationId "com.github.recordtimer"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 29
-        versionName "1.8"
+        versionCode 30
+        versionName "1.9"
         archivesBaseName = "Wildeye-${versionName}"
     }
     // Fixed signing key kept in the repo, so every build has the same
