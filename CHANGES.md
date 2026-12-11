@@ -1,5 +1,10 @@
 # Changes
 
+## 2.2
+- Triggerlog.txt now names the clip each trigger recorded (C0042.MP4 etc.), matched by the clip files' times, and starts with a quick CLIPS list: clip, date, time.
+- Stand-out triggers are marked with a star: ones on their own (nothing else within 30 minutes) and ones between 18:00 and 08:00.
+- New Triggerlog.html next to it: the same log for a web browser, with the stand-outs in bold red.
+
 ## 2.1
 - The log on the card is now called WildEye.txt (was RECTIMER.TXT).
 - New Triggerlog.txt on the card root: totals at the top (triggers, clips recorded, extended, ignored), then every trigger with its date, time and what set it off. Added to when Wildeye opens and closes; delete the file to start a fresh log.
