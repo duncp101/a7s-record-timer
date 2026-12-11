@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Triggerlog.txt (and Triggerlog.html) on the card root.
+ * TRIGLOG.TXT (and TRIGLOG.HTM) on the card root.
  *
  * 2.1: every trigger with its date and time, totals at the top.
  * 2.2: the clip file each trigger recorded, a quick list of clips, and
@@ -29,7 +29,7 @@ import java.util.Set;
  * card can't be written while the recorder exists) and the card files are
  * rebuilt at safe moments: when Wildeye opens and when it closes. The camera
  * names the clip files itself, so clips are matched afterwards by their file
- * times. Deleting Triggerlog.txt from the card starts a fresh log.
+ * times. Deleting TRIGLOG.TXT from the card starts a fresh log.
  */
 public class TriggerLog {
     /** Nothing else within this long either side = "on its own". */
@@ -37,7 +37,7 @@ public class TriggerLog {
     /** Triggers from this hour (evening) until DAY_START are marked. */
     static final int EVENING_FROM = 18, DAY_START = 8;
 
-    private static File pending, all;
+    private static File pending, all, written;
 
     static class Event {
         String date, time, text, clip = "";
@@ -59,6 +59,17 @@ public class TriggerLog {
         String store() { return date + "|" + time + "|" + when + "|" + clip + "|" + text; }
         static Event parse(String line) {
             String[] p = line.split("\\|", 5);
+            if (p.length == 3) {
+                // 2.1 format: date|time|text
+                Event e = new Event();
+                e.date = p[0]; e.time = p[1]; e.text = p[2];
+                try {
+                    java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+                    f.setTimeZone(CameraClock.zone());
+                    e.when = f.parse(p[0] + " " + p[1]).getTime();
+                } catch (Throwable x) { return null; }
+                return e;
+            }
             if (p.length != 5) return null;
             Event e = new Event();
             e.date = p[0]; e.time = p[1]; e.clip = p[3]; e.text = p[4];
@@ -68,16 +79,18 @@ public class TriggerLog {
     }
 
     public static File cardFile() {
-        return new File(Environment.getExternalStorageDirectory(), "Triggerlog.txt");
+        // 2.3: the camera's card only takes short 8.3 names (Triggerlog.txt failed).
+        return new File(Environment.getExternalStorageDirectory(), "TRIGLOG.TXT");
     }
 
     public static File htmlFile() {
-        return new File(Environment.getExternalStorageDirectory(), "Triggerlog.html");
+        return new File(Environment.getExternalStorageDirectory(), "TRIGLOG.HTM");
     }
 
     public static synchronized void init(Context ctx) {
         pending = new File(ctx.getFilesDir(), "triggerlog-pending.txt");
         all = new File(ctx.getFilesDir(), "triggerlog-all.txt");
+        written = new File(ctx.getFilesDir(), "triggerlog-written");
     }
 
     /** Note an event. Safe at any time: writes to internal memory only. */
@@ -116,8 +129,10 @@ public class TriggerLog {
     public static synchronized void writeToCard() {
         try {
             List<Event> newOnes = read(pending);
-            // Deleting Triggerlog.txt from the card starts a fresh log.
-            List<Event> events = cardFile().exists() ? read(all) : new ArrayList<Event>();
+            // Deleting TRIGLOG.TXT from the card starts a fresh log (only once
+            // it has been written there at least once).
+            boolean reset = !cardFile().exists() && written != null && written.exists();
+            List<Event> events = reset ? new ArrayList<Event>() : read(all);
             events.addAll(newOnes);
             boolean needClips = false;
             for (Event e : events) if (e.recorded() && e.clip.length() == 0) needClips = true;
@@ -132,6 +147,7 @@ public class TriggerLog {
             if (pending != null) pending.delete();
 
             writeText(events);
+            try { if (written != null) written.createNewFile(); } catch (Throwable ignored) { }
             writeHtml(events);
         } catch (Throwable t) {
             Logger.error("trigger log to card", t);
@@ -257,7 +273,7 @@ public class TriggerLog {
         w.append("WILDEYE TRIGGER LOG").append(nl);
         w.append("Updated ").append(CameraClock.format("yyyy-MM-dd HH:mm", CameraClock.now()))
          .append(" (camera clock). Delete this file to start a new log.").append(nl);
-        w.append("Open Triggerlog.html in a web browser for the same list with the stand-outs in red.").append(nl).append(nl);
+        w.append("Open TRIGLOG.HTM in a web browser for the same list with the stand-outs in red.").append(nl).append(nl);
         w.append("Triggers: ").append(String.valueOf(events.size())).append(nl);
         w.append("  Clips recorded:         ").append(String.valueOf(c[0])).append(nl);
         w.append("  Clips extended:         ").append(String.valueOf(c[1])).append(nl);

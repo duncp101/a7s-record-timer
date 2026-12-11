@@ -1,5 +1,9 @@
 # Changes
 
+## 2.3
+- The trigger log is now TRIGLOG.TXT and TRIGLOG.HTM: the camera's card only accepts short 8.3 file names, so Triggerlog.txt / .html could not be created.
+- A failed write no longer clears the stored triggers; events saved by 2.1 are now read too.
+
 ## 2.2
 - Triggerlog.txt now names the clip each trigger recorded (C0042.MP4 etc.), matched by the clip files' times, and starts with a quick CLIPS list: clip, date, time.
 - Stand-out triggers are marked with a star: ones on their own (nothing else within 30 minutes) and ones between 18:00 and 08:00.
